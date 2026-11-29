@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<protocol name="progressive_ipc_unstable_v1">
+  <description summary="progressive state and actions for status bars and tools">
+    What a status bar needs from the compositor: the keyboard layouts, the mode of the
+    view, the focused window, and a way to run one of the compositor's own actions
+    (the ones of the "keys" list, such as togglemode). It is the Wayland counterpart of
+    the socket protocol of progressivectl (PIPC/1), which carries more.
+
+    Warning! This protocol is experimental and backward incompatible changes
+    may be made.
+  </description>
+
+  <interface name="zprogressive_ipc_v1" version="1">
+    <description summary="progressive state and actions">
+      Exposed as a global. After binding, the client receives keyboard_layouts,
+      keyboard_layout, mode (once for every output), focus and rootimage. Each of them is
+      sent again whenever it changes. window and impact are only sent when they happen.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="release the object"/>
+    </request>
+
+    <event name="keyboard_layouts">
+      <description summary="the keyboard layouts">
+        The xkb layouts of the keyboard, in order, separated by commas ("us,ru").
+      </description>
+      <arg name="layouts" type="string"/>
+    </event>
+
+    <event name="keyboard_layout">
+      <description summary="the active keyboard layout">
+        The index in keyboard_layouts of the layout that is active now.
+      </description>
+      <arg name="index" type="uint"/>
+    </event>
+
+    <event name="mode">
+      <description summary="the mode of the view of an output">
+        "space" (2D) or "orbital" (3D).
+      </description>
+      <arg name="output" type="string" summary="name of the output"/>
+      <arg name="mode" type="string"/>
+    </event>
+
+    <event name="focus">
+      <description summary="the focused window">
+        The window that has the keyboard focus. Both strings are null when no window
+        has it.
+      </description>
+      <arg name="appid" type="string" allow-null="true"/>
+      <arg name="title" type="string" allow-null="true"/>
+    </event>
+
+    <event name="window">
+      <description summary="a window was opened or closed">
+        kind is "open" or "close".
+      </description>
+      <arg name="kind" type="string"/>
+      <arg name="id" type="uint" summary="id of the window, as in progressivectl list"/>
+      <arg name="appid" type="string" allow-null="true"/>
+      <arg name="title" type="string" allow-null="true"/>
+    </event>
+
+    <event name="impact">
+      <description summary="two windows collided">
+        a and b are the ids of the windows, speed is the speed of the impact in pixels per
+        second and freed is the number of satellites that were thrown out of their orbit.
+      </description>
+      <arg name="a" type="uint"/>
+      <arg name="b" type="uint"/>
+      <arg name="speed" type="uint"/>
+      <arg name="freed" type="uint"/>
+    </event>
+
+    <event name="rootimage">
+      <description summary="the wallpaper">
+        The wallpaper that is shown. path is null when there is none. source is "config",
+        "ipc" or "none".
+      </description>
+      <arg name="path" type="string" allow-null="true"/>
+      <arg name="source" type="string"/>
+    </event>
+
+    <request name="set_keyboard_layout">
+      <description summary="switch the keyboard layout">
+        An index outside of the list is ignored.
+      </description>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <request name="action">
+      <description summary="run an action of the compositor">
+        Runs the action with this name and argument as if a key bound to it was pressed,
+        on the monitor of `output` if there is one. Unknown actions are ignored; "spawn",
+        "quit" and the pointer actions ("moveresize", "move2", "camerapan", "canvasdrag")
+        are not available.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="argument" type="string" allow-null="true"/>
+      <arg name="output" type="object" interface="wl_output" allow-null="true"/>
+    </request>
+  </interface>
+</protocol>
