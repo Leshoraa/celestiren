@@ -198,5 +198,7 @@ float         getOrbitalYaw();
 bool          getOrbitalMode3D();
 float         getOrbitalFocusFitRatio();
 bool          getOrbitalGroupByWorkspace();
+float         getOrbitalWallpaperZoom();
+float         getOrbitalWallpaperParallax();
 
 }

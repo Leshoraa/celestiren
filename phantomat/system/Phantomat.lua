@@ -59,7 +59,7 @@ hl.config({
             },
 
             orbital = {
-                orbit_gap = 40.0,
+                orbit_gap = 360.0,
                 orbit_speed = 14.0,
                 star_kepler = 1.0,
                 inclination = 0.0,
@@ -75,6 +75,8 @@ hl.config({
                 mode_3d = false,
                 focus_fit_ratio = 0.85,
                 group_by_workspace = false,
+                wallpaper_zoom = 1.14,
+                wallpaper_parallax = 1.0,
             },
 
             input = {

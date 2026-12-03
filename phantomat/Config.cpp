@@ -545,8 +545,8 @@ static void registerConfigValues() {
                                   makeShared<CBoolValue>("plugin:spatialoverview:canvas:remember_layout", "remember where windows live across restarts and reopenings", false));
 
     HyprlandAPI::addConfigValueV2(SCROLLOVERVIEW_HANDLE,
-                                  makeShared<CFloatValue>("plugin:spatialoverview:orbital:orbit_gap", "gap between orbiting windows and rings", 40.F,
-                                                          SFloatValueOptions{.min = 4.F, .max = 512.F}));
+                                  makeShared<CFloatValue>("plugin:spatialoverview:orbital:orbit_gap", "gap between orbiting windows and rings", 220.F,
+                                                          SFloatValueOptions{.min = 4.F, .max = 1024.F}));
     HyprlandAPI::addConfigValueV2(SCROLLOVERVIEW_HANDLE,
                                   makeShared<CFloatValue>("plugin:spatialoverview:orbital:orbit_speed", "satellite angular speed in degrees per second", 14.F,
                                                           SFloatValueOptions{.min = -360.F, .max = 360.F}));
@@ -588,6 +588,12 @@ static void registerConfigValues() {
                                                           SFloatValueOptions{.min = 0.25F, .max = 1.F}));
     HyprlandAPI::addConfigValueV2(SCROLLOVERVIEW_HANDLE,
                                   makeShared<CBoolValue>("plugin:spatialoverview:orbital:group_by_workspace", "only orbit windows on the active workspace", false));
+    HyprlandAPI::addConfigValueV2(SCROLLOVERVIEW_HANDLE,
+                                  makeShared<CFloatValue>("plugin:spatialoverview:orbital:wallpaper_zoom", "wallpaper zoom scale when orbital overview is open", 1.14F,
+                                                          SFloatValueOptions{.min = 1.F, .max = 1.6F}));
+    HyprlandAPI::addConfigValueV2(SCROLLOVERVIEW_HANDLE,
+                                  makeShared<CFloatValue>("plugin:spatialoverview:orbital:wallpaper_parallax", "wallpaper parallax drift strength in orbital overview", 1.F,
+                                                          SFloatValueOptions{.min = 0.F, .max = 2.F}));
 
     SpatialOverview::Tuning::registerConfig();
 }
@@ -1026,7 +1032,7 @@ bool getCanvasRememberLayout() {
 }
 
 float getOrbitalGap() {
-    return std::clamp(getValue<float>("plugin:spatialoverview:orbital:orbit_gap"), 4.F, 512.F);
+    return std::clamp(getValue<float>("plugin:spatialoverview:orbital:orbit_gap"), 4.F, 1024.F);
 }
 
 float getOrbitalSpeed() {
@@ -1087,6 +1093,14 @@ float getOrbitalFocusFitRatio() {
 
 bool getOrbitalGroupByWorkspace() {
     return getValue<bool>("plugin:spatialoverview:orbital:group_by_workspace");
+}
+
+float getOrbitalWallpaperZoom() {
+    return std::clamp(getValue<float>("plugin:spatialoverview:orbital:wallpaper_zoom"), 1.F, 1.6F);
+}
+
+float getOrbitalWallpaperParallax() {
+    return std::clamp(getValue<float>("plugin:spatialoverview:orbital:wallpaper_parallax"), 0.F, 2.F);
 }
 
 }

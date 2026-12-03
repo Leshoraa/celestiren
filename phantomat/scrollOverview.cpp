@@ -1808,6 +1808,8 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
                     }
                 } else {
                     setCanvasCursor("left_ptr");
+                    if (isOrbitalLayout() && ScrollOverview::Config::getOrbitalWallpaperParallax() > 0.001F)
+                        damage();
                     size_t     hoverEmptyWsIdx = viewportCurrentWorkspace;
                     const auto HOVERWS         = workspaceAtOverviewCursor(&hoverEmptyWsIdx);
                     if (HOVERWS) {
@@ -2893,7 +2895,53 @@ void CScrollOverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperM
 
 CScrollOverview::SBackdropTransform CScrollOverview::canvasBackdropTransform(PHLMONITOR monitor, float renderScale) const {
     SBackdropTransform result;
-    if (!monitor || !isCanvasDesktop() || !SpatialOverview::Tuning::flag("parallax:enabled"))
+    if (!monitor)
+        return result;
+
+    if (isOrbitalLayout()) {
+        const float PROGRESS = overviewProgress();
+        if (PROGRESS <= 0.001F)
+            return result;
+
+        const double baseWpZoom = ScrollOverview::Config::getOrbitalWallpaperZoom();
+        const double parStrength = ScrollOverview::Config::getOrbitalWallpaperParallax();
+        double       relCamZoom = 1.0;
+        if (orbitalUniInit) {
+            const auto* refBody = orbitalCam.follow ? orbitalCam.follow : (orbitalUni.n > 0 ? ProgressiveCore::uni_root_of(orbitalUni.bodies[0]) : nullptr);
+            const double fitZ   = orbitalSystemFitZoom(monitor, refBody);
+            if (fitZ > 0.01)
+                relCamZoom = std::clamp(std::pow(orbitalCam.cur.zoom / fitZ, 0.18), 0.92, 1.32);
+        }
+
+        const double targetScale = std::clamp(baseWpZoom * relCamZoom, 1.02, 1.6);
+        result.scale             = sc<float>(1.0 + (targetScale - 1.0) * PROGRESS);
+
+        if (parStrength > 0.001 && orbitalUniInit) {
+            const float    monScale = std::max(0.01F, monitor->m_scale);
+            const Vector2D full     = monitor->m_transformedSize;
+            const Vector2D center   = full * 0.5;
+            const Vector2D cursor   = lastMousePosLocal;
+
+            Vector2D shift{};
+            shift.x -= orbitalCam.cur.target.x * 0.14 * monScale * parStrength;
+            shift.y -= orbitalCam.cur.target.z * 0.14 * monScale * parStrength;
+            shift.x -= orbitalCam.cur.yaw * 160.0 * monScale * parStrength;
+            shift.y += (orbitalCam.cur.pitch - M_PI * 0.5) * 140.0 * monScale * parStrength;
+            shift.x += (center.x - cursor.x) * 0.055 * parStrength;
+            shift.y += (center.y - cursor.y) * 0.055 * parStrength;
+            shift = shift * PROGRESS;
+
+            const double marginX = std::max(0.0, (result.scale - 1.0) * full.x * 0.48);
+            const double marginY = std::max(0.0, (result.scale - 1.0) * full.y * 0.48);
+            result.offset.x      = std::clamp(shift.x, -marginX, marginX);
+            result.offset.y      = std::clamp(shift.y, -marginY, marginY);
+        }
+
+        result.active = result.offset.size() > 0.25 || std::abs(result.scale - 1.F) > 0.0005F;
+        return result;
+    }
+
+    if (!isCanvasDesktop() || !SpatialOverview::Tuning::flag("parallax:enabled"))
         return result;
     // At rest the wallpaper stays exactly where the desktop has it, unless
     // parallax is wanted there too; the zoom-out eases it into its layer.

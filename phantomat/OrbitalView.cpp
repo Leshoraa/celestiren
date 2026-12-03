@@ -293,6 +293,14 @@ void CScrollOverview::syncOrbitalUniverse() {
         ProgressiveCore::uni_layout(&orbitalUni);
 
     if (orbitalNeedsInitialFit && centralPlanet) {
+        for (int i = 0; i < orbitalUni.n; ++i) {
+            auto* b = orbitalUni.bodies[i];
+            if (b && b->parent) {
+                b->ring_r = b->ring_target;
+                b->off    = b->off_target;
+            }
+        }
+        ProgressiveCore::uni_step(&orbitalUni, 0.0);
         orbitalNeedsInitialFit = false;
         orbitalCam.cur.target  = centralPlanet->pos;
         orbitalCam.cur.zoom    = 1.0;
