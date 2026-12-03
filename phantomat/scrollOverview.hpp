@@ -184,7 +184,7 @@ class CScrollOverview : public IOverview {
     void   renderChromeLayers(PHLMONITOR monitor, const Time::steady_tp& now);
     bool   hasVisiblePrecomputedBlurWindow(PHLMONITOR monitor, size_t activeIdx, float workspacePitch, float renderScale) const;
     void   renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, const CBox& windowBox, float renderScale, const Time::steady_tp& now, const CBox* workspaceBox = nullptr,
-                             bool dragged = false);
+                             bool dragged = false, float alphaScale = 1.F);
     void   renderDraggedWindow(PHLMONITOR monitor, size_t activeIdx, float workspacePitch, float renderScale, const Time::steady_tp& now);
     void   renderPinnedFloatingWindows(PHLMONITOR monitor, float overviewScale, const Time::steady_tp& now);
     void   moveViewportWorkspace(bool up);
@@ -201,6 +201,7 @@ class CScrollOverview : public IOverview {
     void   syncSelectionToViewport();
     void   syncFocusedSelection();
     void   syncOverviewActiveWorkspace(const PHLWORKSPACE& targetWorkspace, bool preserveCamera = true, bool preserveSelection = true);
+    void   switchOverviewWorkspaceInstant(PHLMONITOR monitor, const PHLWORKSPACE& targetWorkspace, bool warpAllInactive = false);
     size_t dragWorkspaceIndex(PHLWINDOW window) const;
     void   updateWorkspaceOverflow();
     CBox   workspaceOverviewVisibleBox(size_t workspaceIdx, const CBox& workspaceBox, float renderScale, PHLMONITOR monitor) const;
@@ -484,6 +485,7 @@ class CScrollOverview : public IOverview {
         PHLWINDOW              window;
         CBox                   box;
         float                  renderScale = 1.F;
+        float                  alphaScale  = 1.F;
         double                 depth       = 0.0;
     };
     ProgressiveCore::Universe                                             orbitalUni{};

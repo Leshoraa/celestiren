@@ -20,6 +20,7 @@ struct SRenderParams {
     bool                  selected             = false;
     bool                  dragged              = false;
     bool                  cameraTransform      = false;
+    float                 alphaScale           = 1.F;
     PHLWINDOW             pseudoFocusWindow;
 };
 

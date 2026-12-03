@@ -431,35 +431,60 @@ std::vector<CScrollOverview::SOrbitalProjectedBody> CScrollOverview::projectOrbi
         if (!ProgressiveCore::cam_project(&orbitalCam, b->pos, cx, cy, &sx, &sy, &sc, &depth))
             continue;
 
-        const double bw = b->w * sc;
-        const double bh = b->h * sc;
-        CBox         box{(sx - bw * 0.5) * monScale, (sy - bh * 0.5) * monScale, bw * monScale, bh * monScale};
-        float        renderScale = static_cast<float>(sc);
+        double bw          = b->w * sc;
+        double bh          = b->h * sc;
+        float  renderScale = static_cast<float>(sc);
+        float  alphaScale  = 1.F;
 
-        // Seamless landing/opening blend onto true Hyprland desktop box for active/target window
-        if (p < 0.999F && win == landingW) {
-            const auto gbox = win->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
-            const CBox trueBox{(gbox.x - monitor->m_position.x) * monScale, (gbox.y - monitor->m_position.y) * monScale,
-                               gbox.width * monScale, gbox.height * monScale};
-            const float t = std::clamp(p, 0.F, 1.F);
-            box.x         = trueBox.x + (box.x - trueBox.x) * t;
-            box.y         = trueBox.y + (box.y - trueBox.y) * t;
-            box.width     = trueBox.width + (box.width - trueBox.width) * t;
-            box.height    = trueBox.height + (box.height - trueBox.height) * t;
-            renderScale   = 1.F + (renderScale - 1.F) * t;
+        if (p < 0.999F && landingW) {
+            if (win == landingW) {
+                const auto gbox = win->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+                const CBox trueBox{(gbox.x - monitor->m_position.x) * monScale, (gbox.y - monitor->m_position.y) * monScale,
+                                   gbox.width * monScale, gbox.height * monScale};
+                const float t = std::clamp(p, 0.F, 1.F);
+                const CBox  orbBox{(sx - bw * 0.5) * monScale, (sy - bh * 0.5) * monScale, bw * monScale, bh * monScale};
+                CBox blended{
+                    trueBox.x + (orbBox.x - trueBox.x) * t,
+                    trueBox.y + (orbBox.y - trueBox.y) * t,
+                    trueBox.width + (orbBox.width - trueBox.width) * t,
+                    trueBox.height + (orbBox.height - trueBox.height) * t,
+                };
+                renderScale = 1.F + (renderScale - 1.F) * t;
+                result.push_back(SOrbitalProjectedBody{
+                    .body        = b,
+                    .window      = win,
+                    .box         = blended.round(),
+                    .renderScale = std::max(0.02F, renderScale),
+                    .alphaScale  = 1.F,
+                    .depth       = depth,
+                });
+                continue;
+            }
+            if (p < 0.08F)
+                continue;
+            const float fade   = std::clamp(p * p, 0.F, 1.F);
+            const float shrink = 0.72F + 0.28F * p;
+            bw                *= shrink;
+            bh                *= shrink;
+            renderScale       *= shrink;
+            alphaScale         = fade;
         }
 
+        CBox box{(sx - bw * 0.5) * monScale, (sy - bh * 0.5) * monScale, bw * monScale, bh * monScale};
         result.push_back(SOrbitalProjectedBody{
             .body        = b,
             .window      = win,
             .box         = box.round(),
             .renderScale = std::max(0.02F, renderScale),
+            .alphaScale  = alphaScale,
             .depth       = depth,
         });
     }
 
     const auto active = resolveOverviewWindow(closeOnWindow.lock());
     std::stable_sort(result.begin(), result.end(), [&](const SOrbitalProjectedBody& a, const SOrbitalProjectedBody& b) {
+        if (landingW && (a.window == landingW || b.window == landingW))
+            return b.window == landingW;
         if (std::abs(a.depth - b.depth) > 1.0)
             return a.depth > b.depth; // larger depth = farther = draw first
         const int rankA = (a.body == orbitalDragBody ? 3 : a.window == active ? 2 : !a.body->parent ? 1 : 0);
@@ -657,7 +682,7 @@ void CScrollOverview::renderOrbitalScene(PHLMONITOR monitor, const Time::steady_
     for (const auto& item : projected) {
         if (!orbitalBoxIntersectsMonitor(item.box, monitor))
             continue;
-        renderWindowLive(monitor, item.window, item.box, item.renderScale, now, nullptr, item.body == orbitalDragBody);
+        renderWindowLive(monitor, item.window, item.box, item.renderScale, now, nullptr, item.body == orbitalDragBody, item.alphaScale);
     }
 }
 

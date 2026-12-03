@@ -6957,6 +6957,70 @@ static void postOverviewWorkspaceEvents(const PHLMONITOR& monitor, const PHLWORK
     IPC::Socket2::sock()->postEvent(IPC::Socket2::SEvent{.event = "focusedmonv2", .data = std::format("{},{}", monitor->m_name, WSID)});
 }
 
+void CScrollOverview::switchOverviewWorkspaceInstant(PHLMONITOR monitor, const PHLWORKSPACE& targetWorkspace, bool warpAllInactive) {
+    if (!monitor || !targetWorkspace)
+        return;
+
+    const auto prevWs    = monitor->m_activeWorkspace;
+    auto       wsAnim    = Config::animationTree()->getAnimationPropertyConfig("workspaces");
+    auto       wsInAnim  = Config::animationTree()->getAnimationPropertyConfig("workspacesIn");
+    auto       wsOutAnim = Config::animationTree()->getAnimationPropertyConfig("workspacesOut");
+    auto       wsVals    = wsAnim && wsAnim->pValues ? wsAnim->pValues.lock() : wsAnim;
+    auto       inVals    = wsInAnim && wsInAnim->pValues ? wsInAnim->pValues.lock() : wsInAnim;
+    auto       outVals   = wsOutAnim && wsOutAnim->pValues ? wsOutAnim->pValues.lock() : wsOutAnim;
+
+    const int prevWsNode  = wsAnim ? wsAnim->internalEnabled : 1;
+    const int prevInNode  = wsInAnim ? wsInAnim->internalEnabled : 1;
+    const int prevOutNode = wsOutAnim ? wsOutAnim->internalEnabled : 1;
+    const int prevWsVal   = wsVals ? wsVals->internalEnabled : 1;
+    const int prevInVal   = inVals ? inVals->internalEnabled : 1;
+    const int prevOutVal  = outVals ? outVals->internalEnabled : 1;
+
+    if (wsAnim) wsAnim->internalEnabled = 0;
+    if (wsInAnim) wsInAnim->internalEnabled = 0;
+    if (wsOutAnim) wsOutAnim->internalEnabled = 0;
+    if (wsVals) wsVals->internalEnabled = 0;
+    if (inVals) inVals->internalEnabled = 0;
+    if (outVals) outVals->internalEnabled = 0;
+
+    if (targetWorkspace != prevWs) {
+        monitor->changeWorkspace(targetWorkspace, false, true, true);
+        postOverviewWorkspaceEvents(monitor, targetWorkspace);
+    } else if (warpAllInactive) {
+        postOverviewWorkspaceEvents(monitor, targetWorkspace);
+    }
+
+    targetWorkspace->m_renderOffset->setValueAndWarp(Vector2D{0, 0});
+    targetWorkspace->m_alpha->setValueAndWarp(1.0F);
+    targetWorkspace->setVisible(true);
+
+    if (prevWs && prevWs != targetWorkspace) {
+        prevWs->m_renderOffset->setValueAndWarp(Vector2D{0, 0});
+        prevWs->m_alpha->setValueAndWarp(0.F);
+        prevWs->setVisible(false);
+    }
+
+    if (warpAllInactive) {
+        for (const auto& img : images) {
+            if (!img || !img->pWorkspace)
+                continue;
+            const auto& ws = img->pWorkspace;
+            if (ws == targetWorkspace || ws == monitor->m_activeSpecialWorkspace)
+                continue;
+            ws->m_renderOffset->setValueAndWarp(Vector2D{0, 0});
+            ws->m_alpha->setValueAndWarp(0.F);
+            ws->setVisible(false);
+        }
+    }
+
+    if (wsVals) wsVals->internalEnabled = prevWsVal;
+    if (inVals) inVals->internalEnabled = prevInVal;
+    if (outVals) outVals->internalEnabled = prevOutVal;
+    if (wsAnim) wsAnim->internalEnabled = prevWsNode;
+    if (wsInAnim) wsInAnim->internalEnabled = prevInNode;
+    if (wsOutAnim) wsOutAnim->internalEnabled = prevOutNode;
+}
+
 void CScrollOverview::syncOverviewActiveWorkspace(const PHLWORKSPACE& targetWorkspace, bool preserveCamera, bool preserveSelection) {
     const auto MONITOR = pMonitor.lock();
     if (!MONITOR || !targetWorkspace || MONITOR->m_activeWorkspace == targetWorkspace)
@@ -6968,28 +7032,7 @@ void CScrollOverview::syncOverviewActiveWorkspace(const PHLWORKSPACE& targetWork
     preserveCameraOnNextWorkspaceChange    = preserveCamera;
     preserveSelectionOnNextWorkspaceChange = preserveSelection;
 
-    auto wsAnim    = Config::animationTree()->getAnimationPropertyConfig("workspaces");
-    auto wsInAnim  = Config::animationTree()->getAnimationPropertyConfig("workspacesIn");
-    auto wsOutAnim = Config::animationTree()->getAnimationPropertyConfig("workspacesOut");
-
-    const int prevWs  = wsAnim ? wsAnim->internalEnabled : 1;
-    const int prevIn  = wsInAnim ? wsInAnim->internalEnabled : 1;
-    const int prevOut = wsOutAnim ? wsOutAnim->internalEnabled : 1;
-
-    if (wsAnim) wsAnim->internalEnabled = 0;
-    if (wsInAnim) wsInAnim->internalEnabled = 0;
-    if (wsOutAnim) wsOutAnim->internalEnabled = 0;
-
-    MONITOR->changeWorkspace(targetWorkspace, false, true, true);
-    postOverviewWorkspaceEvents(MONITOR, targetWorkspace);
-
-    targetWorkspace->m_renderOffset->setValueAndWarp(Vector2D{0, 0});
-    targetWorkspace->m_alpha->setValueAndWarp(1.0F);
-    targetWorkspace->setVisible(true);
-
-    if (wsAnim) wsAnim->internalEnabled = prevWs;
-    if (wsInAnim) wsInAnim->internalEnabled = prevIn;
-    if (wsOutAnim) wsOutAnim->internalEnabled = prevOut;
+    switchOverviewWorkspaceInstant(MONITOR, targetWorkspace, false);
 }
 
 void CScrollOverview::cycleOverviewWindow(int delta) {
@@ -8774,7 +8817,7 @@ void CScrollOverview::renderPinnedFloatingWindows(PHLMONITOR monitor, float over
 }
 
 void CScrollOverview::renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, const CBox& windowBox, float renderScale, const Time::steady_tp& now, const CBox* workspaceBox,
-                                       bool dragged) {
+                                       bool dragged, float alphaScale) {
     if (!window)
         return;
 
@@ -8831,6 +8874,7 @@ void CScrollOverview::renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, con
         .selected             = closeOnWindow == window,
         .dragged              = dragged,
         .cameraTransform      = isCanvasDesktop() && !dragged,
+        .alphaScale           = alphaScale,
         .pseudoFocusWindow    = PSEUDOFOCUSWINDOW,
     });
 }
@@ -9531,32 +9575,8 @@ void CScrollOverview::close() {
 
         const auto executeSeamlessLand = [this, finalWorkspace, finalWindow]() {
             const auto MON = pMonitor.lock();
-            if (MON && finalWorkspace && finalWorkspace != MON->m_activeWorkspace) {
-                auto wsAnim = Config::animationTree()->getAnimationPropertyConfig("workspaces");
-                auto wsInAnim = Config::animationTree()->getAnimationPropertyConfig("workspacesIn");
-                auto wsOutAnim = Config::animationTree()->getAnimationPropertyConfig("workspacesOut");
-
-                const int prevWs = wsAnim ? wsAnim->internalEnabled : 1;
-                const int prevIn = wsInAnim ? wsInAnim->internalEnabled : 1;
-                const int prevOut = wsOutAnim ? wsOutAnim->internalEnabled : 1;
-
-                if (wsAnim) wsAnim->internalEnabled = 0;
-                if (wsInAnim) wsInAnim->internalEnabled = 0;
-                if (wsOutAnim) wsOutAnim->internalEnabled = 0;
-
-                MON->changeWorkspace(finalWorkspace, false, true, true);
-                postOverviewWorkspaceEvents(MON, finalWorkspace);
-
-                finalWorkspace->m_renderOffset->setValueAndWarp(Vector2D{0, 0});
-                finalWorkspace->m_alpha->setValueAndWarp(1.0f);
-                finalWorkspace->setVisible(true);
-
-                if (wsAnim) wsAnim->internalEnabled = prevWs;
-                if (wsInAnim) wsInAnim->internalEnabled = prevIn;
-                if (wsOutAnim) wsOutAnim->internalEnabled = prevOut;
-            } else if (MON && finalWorkspace) {
-                postOverviewWorkspaceEvents(MON, finalWorkspace);
-            }
+            if (MON && finalWorkspace)
+                switchOverviewWorkspaceInstant(MON, finalWorkspace, true);
             if (finalWindow)
                 Desktop::focusState()->fullWindowFocus(finalWindow, Desktop::FOCUS_REASON_DESKTOP_STATE_CHANGE);
             else if (MON && finalWorkspace && Desktop::focusState()->window() && Desktop::focusState()->window()->m_workspace != finalWorkspace) {
@@ -9659,17 +9679,8 @@ void CScrollOverview::close() {
     *viewOffset = targetOffset;
     focusSyncedFromWorkspaceID = WORKSPACE_INVALID;
 
-    if (isOrbitalLayout() && orbitalUniInit && FINALWINDOW && orbitalBodies.contains(FINALWINDOW.get())) {
-        auto* targetBody = orbitalBodies[FINALWINDOW.get()];
-        auto  to         = orbitalCam.tweening ? orbitalCam.to : orbitalCam.cur;
-        to.dist          = 1000.0;
-        to.zoom          = 1.0;
-        to.pitch         = M_PI / 2.0;
-        to.yaw           = 0.0;
-        ProgressiveCore::cam_follow(&orbitalCam, targetBody,
-                                    std::chrono::duration<double, std::milli>(Time::steadyNow().time_since_epoch()).count(),
-                                    260.0, &to);
-    }
+    if (isOrbitalLayout() && orbitalUniInit && FINALWINDOW && orbitalBodies.contains(FINALWINDOW.get()))
+        orbitalZoomSmoothing = false;
 
     finishClose(FINALWORKSPACE, FINALWINDOW);
 }

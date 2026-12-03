@@ -1033,7 +1033,8 @@ void renderOverviewWindow(const SRenderParams& params) {
 
     const SOverviewPseudoFocusState pseudoFocusState{params.window, params.pseudoFocusWindow};
     const bool                   fullscreen   = Fullscreen::controller()->isFullscreen(params.window);
-    const SOverviewWindowMetrics metrics      = getOverviewWindowMetrics(params.monitor, params.window, params.renderScale);
+    SOverviewWindowMetrics metrics      = getOverviewWindowMetrics(params.monitor, params.window, params.renderScale);
+    metrics.targetOpacity              *= std::clamp(params.alphaScale, 0.F, 1.F);
 
     if (!fullscreen)
         renderOverviewWindowShadow(params.monitor, params.window, params.windowBox, metrics, params.selected);
@@ -1084,7 +1085,7 @@ void renderOverviewWindow(const SRenderParams& params) {
         // snapshots this value into each queued surface pass, so override only
         // the current value while queuing and restore it synchronously below.
         if (WORKSPACE->m_alpha)
-            WORKSPACE->m_alpha->value() = 1.F;
+            WORKSPACE->m_alpha->value() = std::clamp(params.alphaScale, 0.F, 1.F);
     }
 
     auto restoreWindowGeometry = Hyprutils::Utils::CScopeGuard([&] {
