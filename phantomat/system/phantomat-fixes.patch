@@ -1,3 +1,43 @@
+diff --git a/BarrelShader.cpp b/BarrelShader.cpp
+index 0a1a205..2ab7774 100644
+--- a/BarrelShader.cpp
++++ b/BarrelShader.cpp
+@@ -107,7 +107,7 @@ void requestReload() {
+         return;
+ 
+     g_pHyprRenderer->m_reloadScreenShader = true;
+-    if (const auto MONITOR = g_pHyprRenderer->m_renderData.pMonitor.lock())
++    if (const auto MONITOR = g_pHyprRenderer->context().m_data.pMonitor.lock())
+         g_pHyprRenderer->damageMonitor(MONITOR);
+ }
+ 
+@@ -205,7 +205,7 @@ bool updateHud(const SP<Render::ITexture>& texture, const std::array<float, 4>&
+         return false;
+ 
+     pendingHud = {.texture = texture, .rect = rect, .alpha = std::clamp(alpha, 0.F, 1.F), .atlas = atlas && atlas->m_texID ? atlas : nullptr, .regions = regions,
+-                  .monitor = g_pHyprRenderer->m_renderData.pMonitor};
++                  .monitor = g_pHyprRenderer->context().m_data.pMonitor};
+     return true;
+ }
+ 
+@@ -225,7 +225,7 @@ void applyPendingHud() {
+ 
+     // Every frame of every monitor either gets its own palette or an empty
+     // rectangle, so a palette can never linger on the wrong output.
+-    const bool SHOW = pending.texture && pending.texture->m_texID && pending.monitor && pending.monitor == g_pHyprRenderer->m_renderData.pMonitor;
++    const bool SHOW = pending.texture && pending.texture->m_texID && pending.monitor && pending.monitor == g_pHyprRenderer->context().m_data.pMonitor;
+ 
+     // The final pass samples the frame from unit 0. Park the HUD textures on
+     // units nothing else uses between here and that pass.
+@@ -240,7 +240,7 @@ void applyPendingHud() {
+     }
+ 
+     const auto PREVIOUS = Render::GL::g_pHyprOpenGL->useShader(SHADER);
+-    if (const auto MONITOR = g_pHyprRenderer->m_renderData.pMonitor.lock()) {
++    if (const auto MONITOR = g_pHyprRenderer->context().m_data.pMonitor.lock()) {
+         if (const auto LOCATION = glGetUniformLocation(SHADER->program(), "screenTransform"); LOCATION >= 0)
+             glUniform1i(LOCATION, sc<int>(MONITOR->m_transform));
+         if (const auto LOCATION = glGetUniformLocation(SHADER->program(), "screenSize"); LOCATION >= 0)
 diff --git a/Config.cpp b/Config.cpp
 index 442ec7a..633100b 100644
 --- a/Config.cpp
@@ -258,8 +298,47 @@ index a341b44..59e495c 100644
 +float         getOrbitalWallpaperParallax();
 +
  }
+diff --git a/DropIndicator.cpp b/DropIndicator.cpp
+index 5bb573a..d5b952f 100644
+--- a/DropIndicator.cpp
++++ b/DropIndicator.cpp
+@@ -5,7 +5,8 @@
+ #include <sstream>
+ 
+ #define private public
+-#include <hyprland/src/desktop/view/Window.hpp>
++#include <hyprland/src/desktop/view/window/Window.hpp>
++#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+ #include <hyprland/src/layout/algorithm/Algorithm.hpp>
+ #include <hyprland/src/layout/algorithm/tiled/scrolling/ScrollingAlgorithm.hpp>
+ #include <hyprland/src/render/Renderer.hpp>
+@@ -103,7 +104,7 @@ static CBox clipScrollingIndicatorBox(CBox box, const CDropIndicator::SRenderPar
+ }
+ 
+ static int indicatorRounding(const CDropIndicator::SRenderParams& params) {
+-    const float ROUNDING = params.anchor.window ? params.anchor.window->rounding() : ScrollOverview::Config::getValue<int>("decoration:rounding");
++    const float ROUNDING = params.anchor.window ? params.anchor.window->presentation().rounding() : ScrollOverview::Config::getValue<int>("decoration:rounding");
+     const float SCALE    = std::max(params.renderScale, 0.01F) * std::max<float>(params.monitor ? params.monitor->m_scale : 1.F, 0.01F);
+ 
+     return std::max(0, sc<int>(std::round(ROUNDING * SCALE)));
+@@ -111,7 +112,7 @@ static int indicatorRounding(const CDropIndicator::SRenderParams& params) {
+ 
+ static float indicatorRoundingPower(const CDropIndicator::SRenderParams& params) {
+     if (params.anchor.window)
+-        return params.anchor.window->roundingPower();
++        return params.anchor.window->presentation().roundingPower();
+ 
+     return ScrollOverview::Config::getValue<float>("decoration:rounding_power");
+ }
+@@ -138,5 +139,5 @@ void CDropIndicator::renderDropIndicator(const SRenderParams& params) {
+     data.round         = indicatorRounding(params);
+     data.roundingPower = indicatorRoundingPower(params);
+ 
+-    g_pHyprRenderer->m_renderPass.add(makeUnique<CRectPassElement>(data));
++    Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<CRectPassElement>(data));
+ }
 diff --git a/Hud.cpp b/Hud.cpp
-index 7e36123..8167b51 100644
+index 7e36123..7703604 100644
 --- a/Hud.cpp
 +++ b/Hud.cpp
 @@ -3,6 +3,7 @@
@@ -282,7 +361,16 @@ index 7e36123..8167b51 100644
  #include <hyprland/src/render/Renderer.hpp>
  #include <hyprland/src/render/Texture.hpp>
  
-@@ -461,7 +463,7 @@ namespace SpatialOverview::Hud {
+@@ -55,6 +57,8 @@ namespace SpatialOverview::Hud {
+         SP<Render::ITexture> g_gridTile;
+         std::string          g_gridTileKey;
+ 
++        std::unordered_map<uint64_t, SOrbitalRingTex> g_orbitalRings;
++
+         cairo_surface_t*     g_measureSurface = nullptr;
+         cairo_t*             g_measure        = nullptr;
+ 
+@@ -461,7 +465,7 @@ namespace SpatialOverview::Hud {
                      const auto WINDOW = state.results[i].window.lock();
                      if (!WINDOW)
                          continue;
@@ -291,7 +379,7 @@ index 7e36123..8167b51 100644
                  }
                  key += std::format("|n{}", state.results.size());
              }
-@@ -1092,6 +1094,78 @@ namespace SpatialOverview::Hud {
+@@ -1092,6 +1096,105 @@ namespace SpatialOverview::Hud {
          return g_gridTile;
      }
  
@@ -299,6 +387,28 @@ index 7e36123..8167b51 100644
 +                                       float lineAlpha, float glowAlpha, float thicknessPx, float glowWidthPx, const Vector2D& monitorDeviceSize) {
 +        if (pts.size() < 4 || pts.size() != depths.size())
 +            return {};
++
++        uint64_t key = 1469598103934665603ULL;
++        const auto mixU64 = [&key](uint64_t v) {
++            key ^= v;
++            key *= 1099511628211ULL;
++        };
++        mixU64(pts.size());
++        for (size_t i = 0; i < pts.size(); ++i) {
++            mixU64(static_cast<uint64_t>(std::llround(pts[i].x * 4.0)));
++            mixU64(static_cast<uint64_t>(std::llround(pts[i].y * 4.0)));
++        }
++        mixU64(static_cast<uint64_t>(std::llround(minDepth * 0.5)));
++        mixU64(static_cast<uint64_t>(std::llround(maxDepth * 0.5)));
++        mixU64(static_cast<uint64_t>(std::lround(color.r * 255.F)));
++        mixU64(static_cast<uint64_t>(std::lround(color.g * 255.F)));
++        mixU64(static_cast<uint64_t>(std::lround(color.b * 255.F)));
++        mixU64(static_cast<uint64_t>(std::lround(lineAlpha * 255.F)));
++        mixU64(static_cast<uint64_t>(std::lround(glowAlpha * 255.F)));
++        mixU64(static_cast<uint64_t>(std::lround(thicknessPx * 4.F)));
++        mixU64(static_cast<uint64_t>(std::lround(glowWidthPx * 4.F)));
++        if (const auto it = g_orbitalRings.find(key); it != g_orbitalRings.end() && it->second.texture)
++            return it->second;
 +
 +        const double pad = std::ceil(std::max<double>(glowWidthPx * 0.5, thicknessPx) + 4.0);
 +        double       minX = 1e30, minY = 1e30, maxX = -1e30, maxY = -1e30;
@@ -364,13 +474,18 @@ index 7e36123..8167b51 100644
 +        cairo_destroy(cr);
 +        SOrbitalRingTex out{.texture = upload(surface), .box = CBox{ox, oy, sc<double>(w), sc<double>(h)}};
 +        cairo_surface_destroy(surface);
++        if (out.texture) {
++            if (g_orbitalRings.size() >= 16)
++                g_orbitalRings.clear();
++            g_orbitalRings.emplace(key, out);
++        }
 +        return out;
 +    }
 +
      // ---- world labels ------------------------------------------------------------
  
      SLabel label(const PHLWINDOW& window, bool selected, float scale, float maxWidthPx) {
-@@ -1120,7 +1194,7 @@ namespace SpatialOverview::Hud {
+@@ -1120,7 +1223,7 @@ namespace SpatialOverview::Hud {
          // Width buckets keep zoom animations from re-rendering every frame.
          const double WIDTH = NATURAL <= LIMIT ? NATURAL : std::max(48.0 * s, std::floor(LIMIT / (24.0 * s)) * 24.0 * s);
  
@@ -379,6 +494,14 @@ index 7e36123..8167b51 100644
          if (const auto IT = g_labels.find(KEY); IT != g_labels.end()) {
              IT->second.lastUsed = g_frame;
              return IT->second.label;
+@@ -1184,6 +1287,7 @@ namespace SpatialOverview::Hud {
+         g_labelWidths.clear();
+         g_gridTile.reset();
+         g_gridTileKey.clear();
++        g_orbitalRings.clear();
+         g_palette = SCachedPalette{};
+         g_chrome  = SCachedChrome{};
+         Icons::shutdown();
 diff --git a/Hud.hpp b/Hud.hpp
 index ea66c1f..3dbc3e8 100644
 --- a/Hud.hpp
@@ -397,11 +520,45 @@ index ea66c1f..3dbc3e8 100644
      void                 endFrame();
      void                 shutdown();
  }
+diff --git a/IOverview.hpp b/IOverview.hpp
+index 40bfed8..d9aa963 100644
+--- a/IOverview.hpp
++++ b/IOverview.hpp
+@@ -35,6 +35,7 @@ class IOverview {
+     virtual void  reopen()                 = 0;
+     virtual void  selectHoveredWorkspace() = 0;
+     virtual bool  moveSelection(const std::string& direction) = 0;
++    virtual void  cycleOverviewWindow(int delta) {}
+     virtual bool  windowDispatcherAction(const std::string& action) = 0;
+ 
+     virtual void  fullRender() = 0;
+diff --git a/Icons.cpp b/Icons.cpp
+index e24b2db..6edd857 100644
+--- a/Icons.cpp
++++ b/Icons.cpp
+@@ -14,7 +14,7 @@
+ #include <vector>
+ 
+ #include <hyprgraphics/image/Image.hpp>
+-#include <hyprland/src/desktop/view/Window.hpp>
++#include <hyprland/src/desktop/view/window/Window.hpp>
+ 
+ namespace SpatialOverview::Icons {
+     namespace {
+@@ -265,7 +265,7 @@ namespace SpatialOverview::Icons {
+         const std::string* pathFor(const PHLWINDOW& window) {
+             if (!window)
+                 return nullptr;
+-            const auto APPID = window->m_class.empty() ? window->m_initialClass : window->m_class;
++            const auto APPID = window->metadata().appID().empty() ? window->metadata().initialAppID() : window->metadata().appID();
+             if (APPID.empty())
+                 return nullptr;
+             auto pathIt = g_paths.find(APPID);
 diff --git a/Makefile b/Makefile
-index 3772a70..e4c20c5 100644
+index 3772a70..6c3fa28 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -10,7 +10,7 @@ VERSION_SCRIPT = scripts/generate-plugin-version.sh
+@@ -10,11 +10,11 @@ VERSION_SCRIPT = scripts/generate-plugin-version.sh
  OUT ?= spatialoverview.so
  OBJDIR = .build/obj
  
@@ -410,12 +567,197 @@ index 3772a70..e4c20c5 100644
            OverviewPassElement.cpp OverviewRender.cpp Popups.cpp Cursor.cpp Tuning.cpp Window.cpp scrollOverview.cpp
  OBJECTS = $(SOURCES:%.cpp=$(OBJDIR)/%.o)
  PKGS    = pixman-1 libdrm hyprland pangocairo libinput libudev wayland-server xkbcommon '$(LUA_PKG) >= 5.4'
+-CXXFLAGS_ALL = -fPIC $(EXTRA_FLAGS) -I.build -g -std=c++2b -Wno-narrowing `pkg-config --cflags $(PKGS)`
++CXXFLAGS_ALL = -fPIC $(EXTRA_FLAGS) -I.build -O2 -g -std=c++2b -Wno-narrowing `pkg-config --cflags $(PKGS)`
+ 
+ ifeq ($(CXX),g++)
+     EXTRA_FLAGS += -fno-gnu-unique
+diff --git a/Memory.cpp b/Memory.cpp
+index 1079260..e753149 100644
+--- a/Memory.cpp
++++ b/Memory.cpp
+@@ -12,7 +12,7 @@
+ #include <sstream>
+ 
+ #include <hyprland/src/desktop/state/WindowState.hpp>
+-#include <hyprland/src/desktop/view/Window.hpp>
++#include <hyprland/src/desktop/view/window/Window.hpp>
+ 
+ #include "Navigator.hpp"
+ 
+@@ -93,7 +93,7 @@ namespace SpatialOverview::Memory {
+             return std::nullopt;
+         load();
+ 
+-        const auto KLASS = clean(window->m_class.empty() ? window->m_initialClass : window->m_class);
++        const auto KLASS = clean(window->metadata().appID().empty() ? window->metadata().initialAppID() : window->metadata().appID());
+         const auto TITLE = clean(Navigator::displayTitle(window));
+         if (KLASS.empty())
+             return std::nullopt;
+@@ -118,13 +118,13 @@ namespace SpatialOverview::Memory {
+                 return std::nullopt;
+             const auto& WINDOWS = Desktop::windowState()->windows();
+             const bool  SIBLING = std::ranges::any_of(WINDOWS, [&](const PHLWINDOW& other) {
+-                return other && other != window && other->m_isMapped && clean(other->m_class) == KLASS;
++                return other && other != window && other->mapped() && clean(other->metadata().appID()) == KLASS;
+             });
+             if (SIBLING)
+                 return std::nullopt;
+         }
+ 
+-        best->window = window->m_stableID;
++        best->window = window->metadata().stableID();
+         return best->box;
+     }
+ 
+@@ -144,18 +144,18 @@ namespace SpatialOverview::Memory {
+         for (const auto& placement : windows) {
+             if (!placement.window || !saneBox(placement.box))
+                 continue;
+-            const auto KLASS = clean(placement.window->m_class.empty() ? placement.window->m_initialClass : placement.window->m_class);
++            const auto KLASS = clean(placement.window->metadata().appID().empty() ? placement.window->metadata().initialAppID() : placement.window->metadata().appID());
+             if (KLASS.empty())
+                 continue;
+             next.push_back({.klass = KLASS, .title = clean(Navigator::displayTitle(placement.window)), .box = placement.box, .seen = NOW,
+-                            .window = placement.window->m_stableID});
++                            .window = placement.window->metadata().stableID()});
+         }
+ 
+         // Entries describing a window that is still open are superseded by
+         // the lines above; a window that has closed keeps its last home.
+         for (auto entry : g_entries) {
+             if (entry.window && std::ranges::any_of(windows, [&entry](const SWindowPlacement& placement) {
+-                    return placement.window && placement.window->m_stableID == entry.window;
++                    return placement.window && placement.window->metadata().stableID() == entry.window;
+                 }))
+                 continue;
+             entry.window = 0;
+diff --git a/Navigator.cpp b/Navigator.cpp
+index a5cb2c0..90be60c 100644
+--- a/Navigator.cpp
++++ b/Navigator.cpp
+@@ -11,10 +11,11 @@
+ #include <unordered_set>
+ 
+ #include <hyprland/src/Compositor.hpp>
+-#include <hyprland/src/desktop/Workspace.hpp>
++#include <hyprland/src/workspace/HLWorkspace.hpp>
+ #include <hyprland/src/desktop/state/WindowState.hpp>
+ #include <hyprland/src/desktop/view/Group.hpp>
+-#include <hyprland/src/desktop/view/Window.hpp>
++#include <hyprland/src/desktop/view/window/Window.hpp>
++#include <hyprland/src/desktop/view/window/WindowGroupMembership.hpp>
+ 
+ static std::string canvasLowercaseAscii(std::string value) {
+     std::ranges::transform(value, value.begin(), [](unsigned char c) { return sc<char>(std::tolower(c)); });
+@@ -29,8 +30,8 @@ ECanvasWindowCategory canvasWindowCategory(const PHLWINDOW& window) {
+     if (!window)
+         return ECanvasWindowCategory::OTHER;
+ 
+-    const auto CLASS = canvasLowercaseAscii(window->m_class + " " + window->m_initialClass);
+-    const auto TITLE = canvasLowercaseAscii(window->m_title + " " + window->m_initialTitle);
++    const auto CLASS = canvasLowercaseAscii(window->metadata().appID() + " " + window->metadata().initialAppID());
++    const auto TITLE = canvasLowercaseAscii(window->metadata().title() + " " + window->metadata().initialTitle());
+     const auto ALL   = CLASS + " " + TITLE;
+ 
+     if (canvasContainsAny(CLASS, {"foot", "alacritty", "kitty", "ghostty", "wezterm", "konsole", "terminal"}))
+@@ -76,17 +77,17 @@ namespace SpatialOverview::Navigator {
+         PHLWINDOW overviewWindow(const PHLWINDOW& window) {
+             if (!window)
+                 return nullptr;
+-            if (window->m_group)
+-                return window->m_group->current();
++            if (window->grouping().group())
++                return window->grouping().group()->current();
+             return window;
+         }
+ 
+         bool isCandidate(const PHLWINDOW& window) {
+             if (!Desktop::View::validMapped(window))
+                 return false;
+-            if (window->m_workspace && window->m_workspace->m_isSpecialWorkspace)
++            if (window->m_workspace && window->m_workspace->type() == Workspace::eWorkspaceType::SPECIAL)
+                 return false;
+-            if (window->m_pinned)
++            if (window->m_state & Desktop::View::WINDOW_STATE_PINNED)
+                 return false;
+             return true;
+         }
+@@ -214,7 +215,7 @@ namespace SpatialOverview::Navigator {
+         const SWindowFields& fieldsFor(const PHLWINDOW& window) {
+             const auto TITLE = displayTitle(window);
+             const auto CLASS = displayClass(window);
+-            auto&      entry = g_fieldCache[window->m_stableID];
++            auto&      entry = g_fieldCache[window->metadata().stableID()];
+             if (entry.title != TITLE || entry.klass != CLASS || entry.foldedTitle.chars.empty()) {
+                 entry.title          = TITLE;
+                 entry.klass          = CLASS;
+@@ -298,8 +299,8 @@ namespace SpatialOverview::Navigator {
+         // focus around, and the list must not reshuffle under the user.
+         auto windows = candidates();
+         std::ranges::stable_sort(windows, [](const PHLWINDOW& a, const PHLWINDOW& b) {
+-            const auto A = g_focusStamps.contains(a->m_stableID) ? g_focusStamps.at(a->m_stableID) : 0;
+-            const auto B = g_focusStamps.contains(b->m_stableID) ? g_focusStamps.at(b->m_stableID) : 0;
++            const auto A = g_focusStamps.contains(a->metadata().stableID()) ? g_focusStamps.at(a->metadata().stableID()) : 0;
++            const auto B = g_focusStamps.contains(b->metadata().stableID()) ? g_focusStamps.at(b->metadata().stableID()) : 0;
+             return A > B;
+         });
+         if (const auto RETURN = g_state.returnWindow.lock()) {
+@@ -337,21 +338,21 @@ namespace SpatialOverview::Navigator {
+     std::string displayTitle(const PHLWINDOW& window) {
+         if (!window)
+             return {};
+-        if (!window->m_title.empty())
+-            return window->m_title;
+-        if (!window->m_initialTitle.empty())
+-            return window->m_initialTitle;
++        if (!window->metadata().title().empty())
++            return window->metadata().title();
++        if (!window->metadata().initialTitle().empty())
++            return window->metadata().initialTitle();
+         return displayClass(window);
+     }
+ 
+     std::string displayClass(const PHLWINDOW& window) {
+         if (!window)
+             return {};
+-        if (!window->m_class.empty())
+-            return window->m_class;
+-        if (!window->m_initialClass.empty())
+-            return window->m_initialClass;
+-        return window->m_isX11 ? "xwayland" : "window";
++        if (!window->metadata().appID().empty())
++            return window->metadata().appID();
++        if (!window->metadata().initialAppID().empty())
++            return window->metadata().initialAppID();
++        return window->backend().type() == Desktop::View::eBackendType::WINDOW_BACKEND_X11 ? "xwayland" : "window";
+     }
+ 
+     std::string_view categoryCode(ECanvasWindowCategory category) {
+@@ -562,14 +563,14 @@ namespace SpatialOverview::Navigator {
+         const auto TARGET = overviewWindow(window);
+         if (!TARGET || (g_state.open && !force))
+             return;
+-        g_focusStamps[TARGET->m_stableID] = ++g_focusCounter;
++        g_focusStamps[TARGET->metadata().stableID()] = ++g_focusCounter;
+     }
+ 
+     void forget(const PHLWINDOW& window) {
+         if (!window)
+             return;
+-        g_focusStamps.erase(window->m_stableID);
+-        g_fieldCache.erase(window->m_stableID);
++        g_focusStamps.erase(window->metadata().stableID());
++        g_fieldCache.erase(window->metadata().stableID());
+         if (!g_state.open)
+             return;
+         const auto BEFORE = g_state.results.size();
 diff --git a/OrbitalCore.cpp b/OrbitalCore.cpp
 new file mode 100644
-index 0000000..f9a17f3
+index 0000000..a110fb1
 --- /dev/null
 +++ b/OrbitalCore.cpp
-@@ -0,0 +1,1003 @@
+@@ -0,0 +1,1012 @@
 +#include "OrbitalCore.hpp"
 +
 +#include <cstdlib>
@@ -826,6 +1168,15 @@ index 0000000..f9a17f3
 +}
 +
 +void uni_set_params(Universe* u, const OrbitParams* p) {
++    const auto eq = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
++    const bool unchanged = eq(u->p.orbit_gap, p->orbit_gap) && eq(u->p.orbit_speed, p->orbit_speed) &&
++        eq(u->p.star_kepler, p->star_kepler) && eq(u->p.inclination, p->inclination) &&
++        eq(u->p.settle_rate, p->settle_rate) && eq(u->p.mass_scale, p->mass_scale) &&
++        eq(u->p.collision_scale, p->collision_scale);
++    if (unchanged) {
++        u->p = *p;
++        return;
++    }
 +    u->p = *p;
 +    for (int i = 0; i < u->n; i++) {
 +        Body* b = u->bodies[i];
@@ -1806,10 +2157,10 @@ index 0000000..cff3eda
 +} // namespace ProgressiveCore
 diff --git a/OrbitalView.cpp b/OrbitalView.cpp
 new file mode 100644
-index 0000000..24c7694
+index 0000000..5ffa756
 --- /dev/null
 +++ b/OrbitalView.cpp
-@@ -0,0 +1,1128 @@
+@@ -0,0 +1,1357 @@
 +#include "scrollOverview.hpp"
 +
 +#include <algorithm>
@@ -1943,9 +2294,17 @@ index 0000000..24c7694
 +    orbitalBodyWindows.clear();
 +    orbitalRingAlphas.clear();
 +    orbitalShockwaves.clear();
-+    orbitalDragBody        = nullptr;
-+    orbitalPanning         = false;
-+    orbitalLastDetachedId  = 0;
++    orbitalDragBody             = nullptr;
++    orbitalPanning              = false;
++    orbitalLastDetachedId       = 0;
++    orbitalLastDisbandHubId     = 0;
++    orbitalLastDisbandedIds.clear();
++    orbitalUserPanned           = false;
++    orbitalPanIgnoreTinyUntilMs = 0.0;
++    orbitalBackdropRefZoom      = 1.0;
++    orbitalBackdropCursor       = {};
++    orbitalBackdropCursorInit   = false;
++    orbitalFrameArmed           = false;
 +    if (orbitalFrameTimer) {
 +        wl_event_source_remove(orbitalFrameTimer);
 +        orbitalFrameTimer = nullptr;
@@ -1962,7 +2321,11 @@ index 0000000..24c7694
 +    params.star_kepler                  = ScrollOverview::Config::getOrbitalStarKepler();
 +    params.inclination                  = ScrollOverview::Config::getOrbitalInclination();
 +    params.settle_rate                  = ScrollOverview::Config::getOrbitalSettleRate();
-+    ProgressiveCore::uni_set_params(&orbitalUni, &params);
++    const auto eq = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
++    if (!eq(params.orbit_gap, orbitalUni.p.orbit_gap) || !eq(params.orbit_speed, orbitalUni.p.orbit_speed) ||
++        !eq(params.star_kepler, orbitalUni.p.star_kepler) || !eq(params.inclination, orbitalUni.p.inclination) ||
++        !eq(params.settle_rate, orbitalUni.p.settle_rate))
++        ProgressiveCore::uni_set_params(&orbitalUni, &params);
 +}
 +
 +double CScrollOverview::orbitalSystemFitZoom(PHLMONITOR monitor, const ProgressiveCore::Body* b) const {
@@ -1998,10 +2361,68 @@ index 0000000..24c7694
 +    }
 +
 +    const double duration = durMs >= 0.0 ? durMs : std::clamp(1100.0 / std::max(1.0F, ScrollOverview::Config::getAnimationSpeed()) * 3.0, 220.0, 750.0);
-+    orbitalZoomSmoothing = false;
-+    orbitalZoomHasAnchor = false;
-+    orbitalZoomGoal      = to.zoom;
++    orbitalUserPanned           = false;
++    orbitalPanIgnoreTinyUntilMs = steadyNowMs() + 180.0;
++    orbitalZoomSmoothing        = false;
++    orbitalZoomHasAnchor        = false;
++    orbitalZoomGoal             = to.zoom;
 +    ProgressiveCore::cam_follow(&orbitalCam, target, steadyNowMs(), duration, &to);
++    damage();
++}
++
++void CScrollOverview::fitAllOrbitalBodies(PHLMONITOR monitor, double durMs) {
++    if (!orbitalUniInit || !monitor || orbitalUni.n == 0)
++        return;
++
++    double minX = std::numeric_limits<double>::max();
++    double maxX = std::numeric_limits<double>::lowest();
++    double minZ = std::numeric_limits<double>::max();
++    double maxZ = std::numeric_limits<double>::lowest();
++    double maxExt = 0.0;
++
++    for (int i = 0; i < orbitalUni.n; ++i) {
++        const auto* b = orbitalUni.bodies[i];
++        if (!b || b->parent)
++            continue;
++        const auto   est = ProgressiveCore::v3_add(b->pos, ProgressiveCore::v3_scale(b->vel, 0.38));
++        const double mx  = std::max(b->ext, b->w * 0.55);
++        const double mz  = std::max(b->ext, b->h * 0.55);
++        minX   = std::min(minX, est.x - mx);
++        maxX   = std::max(maxX, est.x + mx);
++        minZ   = std::min(minZ, est.z - mz);
++        maxZ   = std::max(maxZ, est.z + mz);
++        maxExt = std::max(maxExt, std::max(mx, mz));
++    }
++
++    if (minX > maxX || minZ > maxZ)
++        return;
++
++    const double spanW = std::max(400.0, maxX - minX + 120.0);
++    const double spanH = std::max(300.0, maxZ - minZ + 120.0);
++    double       fitZ  = std::min(monitor->m_size.x / spanW, monitor->m_size.y / spanH) * 0.88;
++    if (orbital3DMode)
++        fitZ *= 0.84;
++    fitZ = ProgressiveCore::clampd(fitZ, ScrollOverview::Config::getCanvasMinZoom(), std::min<double>(1.0, ScrollOverview::Config::getCanvasMaxZoom()));
++
++    auto to   = orbitalCam.tweening ? orbitalCam.to : orbitalCam.cur;
++    to.target = ProgressiveCore::v3(0.5 * (minX + maxX), 0.0, 0.5 * (minZ + maxZ));
++    to.dist   = std::max(ORBITAL_CAMERA_DIST, std::max(spanW, spanH) * 1.6);
++    to.zoom   = fitZ;
++    if (orbital3DMode) {
++        to.pitch = ScrollOverview::Config::getOrbitalPitch() * M_PI / 180.0;
++        to.yaw   = ScrollOverview::Config::getOrbitalYaw() * M_PI / 180.0;
++    } else {
++        to.pitch = M_PI / 2.0;
++        to.yaw   = 0.0;
++    }
++
++    const double duration       = durMs >= 0.0 ? durMs : std::clamp(1100.0 / std::max(1.0F, ScrollOverview::Config::getAnimationSpeed()) * 3.0, 220.0, 750.0);
++    orbitalUserPanned           = true;
++    orbitalPanIgnoreTinyUntilMs = steadyNowMs() + 180.0;
++    orbitalZoomSmoothing        = false;
++    orbitalZoomHasAnchor        = false;
++    orbitalZoomGoal             = fitZ;
++    ProgressiveCore::cam_goto(&orbitalCam, &to, steadyNowMs(), duration);
 +    damage();
 +}
 +
@@ -2039,6 +2460,14 @@ index 0000000..24c7694
 +            orbitalDragBody = nullptr;
 +        if (orbitalCam.follow == b)
 +            orbitalCam.follow = nullptr;
++        if (orbitalLastDetachedId == b->id)
++            orbitalLastDetachedId = 0;
++        if (orbitalLastDisbandHubId == b->id) {
++            orbitalLastDisbandHubId = 0;
++            orbitalLastDisbandedIds.clear();
++        } else {
++            std::erase(orbitalLastDisbandedIds, b->id);
++        }
 +        orbitalBodyWindows.erase(b->id);
 +        orbitalBodies.erase(ptr);
 +        ProgressiveCore::uni_remove(&orbitalUni, b);
@@ -2123,9 +2552,13 @@ index 0000000..24c7694
 +        orbitalCam.to          = orbitalCam.cur;
 +        orbitalCam.follow      = centralPlanet;
 +        orbitalCam.tweening    = false;
-+        orbitalZoomGoal        = fitZ;
-+        orbitalZoomSmoothing   = false;
-+    } else if (centralPlanet && !orbitalCam.follow && !orbitalPanning && !orbitalCam.tweening) {
++        orbitalZoomGoal             = fitZ;
++        orbitalZoomSmoothing        = false;
++        orbitalUserPanned           = false;
++        orbitalBackdropRefZoom      = std::max(0.05, fitZ);
++        orbitalBackdropCursor       = lastMousePosLocal;
++        orbitalBackdropCursorInit   = true;
++    } else if (centralPlanet && !orbitalCam.follow && !orbitalPanning && !orbitalCam.tweening && !orbitalUserPanned && orbitalLastDisbandHubId == 0) {
 +        orbitalCam.follow = centralPlanet;
 +    }
 +}
@@ -2139,6 +2572,15 @@ index 0000000..24c7694
 +
 +    const double dt = std::clamp(std::chrono::duration<double>(now - lastOrbitalTick).count(), 0.0, 0.05);
 +    lastOrbitalTick = now;
++
++    if (!orbitalBackdropCursorInit) {
++        orbitalBackdropCursor     = lastMousePosLocal;
++        orbitalBackdropCursorInit = true;
++    } else if (dt > 0.0) {
++        const double curAlpha      = 1.0 - std::exp(-18.0 * dt);
++        orbitalBackdropCursor.x   += (lastMousePosLocal.x - orbitalBackdropCursor.x) * curAlpha;
++        orbitalBackdropCursor.y   += (lastMousePosLocal.y - orbitalBackdropCursor.y) * curAlpha;
++    }
 +
 +    syncOrbitalParams();
 +    ProgressiveCore::uni_step(&orbitalUni, dt);
@@ -2159,16 +2601,27 @@ index 0000000..24c7694
 +                    const float  monScale = std::max(0.01F, MONITOR->m_scale);
 +                    const double cx       = MONITOR->m_size.x * 0.5;
 +                    const double cy       = MONITOR->m_size.y * 0.5;
++                    const double sx       = orbitalZoomAnchorLocal.x / monScale;
++                    const double sy       = orbitalZoomAnchorLocal.y / monScale;
++                    const double dx       = (sx - cx) * (1.0 / curZ - 1.0 / nextZ);
++                    const double dy       = (sy - cy) * (1.0 / curZ - 1.0 / nextZ);
++                    const double cyaw     = std::cos(orbitalCam.cur.yaw);
++                    const double syaw     = std::sin(orbitalCam.cur.yaw);
++                    auto         delta    = ProgressiveCore::v3(dx * cyaw + dy * syaw, 0.0, -dx * syaw + dy * cyaw);
 +                    ProgressiveCore::V3 before{}, after{};
 +                    auto tempCam     = orbitalCam;
 +                    tempCam.cur.zoom = curZ;
 +                    auto nextCam     = orbitalCam;
 +                    nextCam.cur.zoom = nextZ;
-+                    if (ProgressiveCore::cam_unproject(&tempCam, orbitalZoomAnchorLocal.x / monScale, orbitalZoomAnchorLocal.y / monScale, cx, cy, 0.0, &before) &&
-+                        ProgressiveCore::cam_unproject(&nextCam, orbitalZoomAnchorLocal.x / monScale, orbitalZoomAnchorLocal.y / monScale, cx, cy, 0.0, &after)) {
-+                        orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, ProgressiveCore::v3_sub(before, after));
-+                        orbitalCam.to.target  = orbitalCam.cur.target;
++                    if (ProgressiveCore::cam_unproject(&tempCam, sx, sy, cx, cy, 0.0, &before) &&
++                        ProgressiveCore::cam_unproject(&nextCam, sx, sy, cx, cy, 0.0, &after)) {
++                        const auto   unproj = ProgressiveCore::v3_sub(before, after);
++                        const double linLen = std::max(1.0, ProgressiveCore::v3_len(delta));
++                        if (ProgressiveCore::v3_len(unproj) <= linLen * 3.5)
++                            delta = unproj;
 +                    }
++                    orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, delta);
++                    orbitalCam.to.target  = orbitalCam.cur.target;
 +                }
 +            }
 +            orbitalCam.cur.zoom = nextZ;
@@ -2195,6 +2648,9 @@ index 0000000..24c7694
 +    std::erase_if(orbitalShockwaves, [&](const SOrbitalShockwave& sw) { return orbitalUni.time - sw.t0 > 0.55; });
 +
 +    bool anyActive = ProgressiveCore::cam_moving(&orbitalCam) || orbitalZoomSmoothing || !orbitalShockwaves.empty();
++    if (!anyActive && ScrollOverview::Config::getOrbitalWallpaperParallax() > 0.001F &&
++        orbitalBackdropCursor.distanceSq(lastMousePosLocal) > 0.25)
++        anyActive = true;
 +    if (!anyActive && std::abs(orbitalUni.p.orbit_speed) > 0.01) {
 +        for (int i = 0; i < orbitalUni.n; ++i) {
 +            if (orbitalUni.bodies[i]->parent) {
@@ -2218,15 +2674,22 @@ index 0000000..24c7694
 +                g_pCompositor->m_wlEventLoop,
 +                [](void* data) -> int {
 +                    auto* self = static_cast<CScrollOverview*>(data);
-+                    if (self && !self->isClosing())
-+                        self->damage();
++                    if (self) {
++                        self->orbitalFrameArmed = false;
++                        if (!self->isClosing())
++                            self->damage();
++                    }
 +                    return 0;
 +                },
 +                this);
 +        }
-+        if (orbitalFrameTimer)
-+            wl_event_source_timer_update(orbitalFrameTimer, 8);
-+        else
++        if (orbitalFrameTimer) {
++            const auto   MON     = pMonitor.lock();
++            const double hz      = (MON && MON->m_refreshRate > 1.F) ? MON->m_refreshRate : 60.0;
++            const int    frameMs = std::clamp(sc<int>(std::lround(1000.0 / hz)) - 1, 4, 33);
++            orbitalFrameArmed    = true;
++            wl_event_source_timer_update(orbitalFrameTimer, frameMs);
++        } else
 +            damage();
 +    }
 +}
@@ -2507,7 +2970,7 @@ index 0000000..24c7694
 +
 +    const auto projected = projectOrbitalBodies(monitor);
 +    for (const auto& item : projected) {
-+        if (!orbitalBoxIntersectsMonitor(item.box, monitor))
++        if (item.alphaScale <= 0.005F || item.box.width < 2 || item.box.height < 2 || !orbitalBoxIntersectsMonitor(item.box, monitor))
 +            continue;
 +        renderWindowLive(monitor, item.window, item.box, item.renderScale, now, nullptr, item.body == orbitalDragBody, item.alphaScale);
 +    }
@@ -2522,6 +2985,7 @@ index 0000000..24c7694
 +    if (!w || !orbitalBodies.contains(w.get())) {
 +        // Empty space drag -> pan camera
 +        orbitalPanning      = true;
++        orbitalUserPanned   = true;
 +        orbitalPanLastLocal = localPos;
 +        ProgressiveCore::cam_release(&orbitalCam);
 +        return true;
@@ -2559,14 +3023,23 @@ index 0000000..24c7694
 +    const double cy       = MONITOR->m_size.y * 0.5;
 +
 +    if (orbitalPanning) {
++        const double z    = std::max(1e-4, orbitalCam.cur.zoom);
++        const double dx   = (localPos.x - orbitalPanLastLocal.x) / (z * monScale);
++        const double dy   = (localPos.y - orbitalPanLastLocal.y) / (z * monScale);
++        const double cyaw = std::cos(orbitalCam.cur.yaw);
++        const double syaw = std::sin(orbitalCam.cur.yaw);
++        auto         d    = ProgressiveCore::v3(-(dx * cyaw + dy * syaw), 0.0, dx * syaw - dy * cyaw);
 +        ProgressiveCore::V3 p0{}, p1{};
 +        if (ProgressiveCore::cam_unproject(&orbitalCam, orbitalPanLastLocal.x / monScale, orbitalPanLastLocal.y / monScale, cx, cy, 0.0, &p0) &&
 +            ProgressiveCore::cam_unproject(&orbitalCam, sx, sy, cx, cy, 0.0, &p1)) {
-+            const auto d         = ProgressiveCore::v3_sub(p0, p1);
-+            orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, d);
-+            orbitalCam.to.target  = orbitalCam.cur.target;
++            const auto   unproj = ProgressiveCore::v3_sub(p0, p1);
++            const double linLen = std::max(1.0, ProgressiveCore::v3_len(d));
++            if (ProgressiveCore::v3_len(unproj) <= linLen * 3.5)
++                d = unproj;
 +        }
-+        orbitalPanLastLocal = localPos;
++        orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, d);
++        orbitalCam.to.target  = orbitalCam.cur.target;
++        orbitalPanLastLocal   = localPos;
 +        damage();
 +        return;
 +    }
@@ -2612,6 +3085,31 @@ index 0000000..24c7694
 +        orbitalLastDetachedId = b->id;
 +    }
 +
++    damage();
++}
++
++void CScrollOverview::panOrbitalBy(const Vector2D& deltaLocal, bool applyPanSensitivity, bool respectFlyGrace) {
++    const auto MONITOR = pMonitor.lock();
++    if (!orbitalUniInit || !MONITOR)
++        return;
++
++    if (respectFlyGrace && orbitalCam.tweening && steadyNowMs() < orbitalPanIgnoreTinyUntilMs && deltaLocal.size() < 3.0)
++        return;
++
++    const double sens   = applyPanSensitivity ? ScrollOverview::Config::getPanSensitivity() : 1.0;
++    const double factor = sens / (std::max(1e-4, orbitalCam.cur.zoom) * std::max(0.01F, MONITOR->m_scale));
++    const double dx     = deltaLocal.x * factor;
++    const double dz     = deltaLocal.y * factor;
++    const double cy     = std::cos(orbitalCam.cur.yaw);
++    const double sy     = std::sin(orbitalCam.cur.yaw);
++    const auto   right  = ProgressiveCore::v3(cy, 0.0, -sy);
++    const auto   down   = ProgressiveCore::v3(sy, 0.0, cy);
++    const auto   shift  = ProgressiveCore::v3_add(ProgressiveCore::v3_scale(right, -dx), ProgressiveCore::v3_scale(down, -dz));
++
++    ProgressiveCore::cam_release(&orbitalCam);
++    orbitalUserPanned     = true;
++    orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, shift);
++    orbitalCam.to.target  = orbitalCam.cur.target;
 +    damage();
 +}
 +
@@ -2750,6 +3248,28 @@ index 0000000..24c7694
 +
 +    closeOnWindow = bestWin;
 +    rememberSelection(bestWin);
++    if (orbitalBodies.contains(bestWin.get())) {
++        auto* bestBody = orbitalBodies[bestWin.get()];
++        CBox  bestBox{};
++        for (const auto& item : projected) {
++            if (item.window == bestWin) {
++                bestBox = item.box;
++                break;
++            }
++        }
++        const auto renderSize = MONITOR->m_size * MONITOR->m_scale;
++        const auto mid        = bestBox.middle();
++        const bool offScreen  = mid.x < renderSize.x * 0.1 || mid.x > renderSize.x * 0.9 ||
++                                mid.y < renderSize.y * 0.1 || mid.y > renderSize.y * 0.9;
++        if (orbitalUserPanned || offScreen) {
++            auto to               = orbitalCam.tweening ? orbitalCam.to : orbitalCam.cur;
++            to.target             = bestBody->pos;
++            const double duration = std::clamp(850.0 / std::max(1.0F, ScrollOverview::Config::getAnimationSpeed()) * 2.5, 180.0, 550.0);
++            orbitalUserPanned     = true;
++            orbitalPanIgnoreTinyUntilMs = steadyNowMs() + 140.0;
++            ProgressiveCore::cam_goto(&orbitalCam, &to, steadyNowMs(), duration);
++        }
++    }
 +    damage();
 +    return true;
 +}
@@ -2769,6 +3289,11 @@ index 0000000..24c7694
 +        curBody = ProgressiveCore::uni_root_of(orbitalUni.bodies[0]);
 +
 +    auto findAttachHub = [&](ProgressiveCore::Body* excluding) -> ProgressiveCore::Body* {
++        if (orbitalLastDisbandHubId != 0) {
++            if (auto* disbandHub = ProgressiveCore::uni_find(&orbitalUni, orbitalLastDisbandHubId);
++                disbandHub && disbandHub != excluding && !disbandHub->parent)
++                return disbandHub;
++        }
 +        if (orbitalCam.follow && orbitalCam.follow != excluding && ProgressiveCore::uni_contains(&orbitalUni, orbitalCam.follow) && !orbitalCam.follow->parent)
 +            return orbitalCam.follow;
 +        ProgressiveCore::Body* best = nullptr;
@@ -2847,7 +3372,7 @@ index 0000000..24c7694
 +    if (action == "attach") {
 +        if (!curBody)
 +            return false;
-+        if (!curBody->parent && ProgressiveCore::uni_child_count(&orbitalUni, curBody) == 0) {
++        if (!curBody->parent && ProgressiveCore::uni_child_count(&orbitalUni, curBody) == 0 && orbitalLastDisbandHubId == 0) {
 +            if (auto* hub = findAttachHub(curBody)) {
 +                ProgressiveCore::uni_attach(&orbitalUni, curBody, hub);
 +                ProgressiveCore::uni_layout(&orbitalUni);
@@ -2865,6 +3390,9 @@ index 0000000..24c7694
 +            }
 +        }
 +        if (attached) {
++            orbitalLastDisbandHubId = 0;
++            orbitalLastDisbandedIds.clear();
++            orbitalLastDetachedId = 0;
 +            ProgressiveCore::uni_layout(&orbitalUni);
 +            flyOrbitalCameraTo(MONITOR, planet, true);
 +        }
@@ -2874,6 +3402,44 @@ index 0000000..24c7694
 +        if (!curBody)
 +            return false;
 +        if (action == "detach") {
++            if (!orbitalLastDisbandedIds.empty()) {
++                auto* hub = orbitalLastDisbandHubId != 0 ? ProgressiveCore::uni_find(&orbitalUni, orbitalLastDisbandHubId) : nullptr;
++                if (!hub || hub->parent || ProgressiveCore::uni_child_count(&orbitalUni, hub) > 0) {
++                    orbitalLastDisbandHubId = 0;
++                    orbitalLastDisbandedIds.clear();
++                } else {
++                    bool allFree = true;
++                    for (int i = 0; i < orbitalUni.n; ++i) {
++                        if (orbitalUni.bodies[i] && orbitalUni.bodies[i]->parent) {
++                            allFree = false;
++                            break;
++                        }
++                    }
++                    if (!hovered || curBody == hub || allFree) {
++                        bool attached = false;
++                        hub->vel      = ProgressiveCore::v3(0, 0, 0);
++                        for (const int id : orbitalLastDisbandedIds) {
++                            auto* b = ProgressiveCore::uni_find(&orbitalUni, id);
++                            if (b && b != hub && !b->parent && !ProgressiveCore::uni_is_ancestor(b, hub)) {
++                                if (ProgressiveCore::uni_attach(&orbitalUni, b, hub))
++                                    attached = true;
++                            }
++                        }
++                        orbitalLastDisbandHubId = 0;
++                        orbitalLastDisbandedIds.clear();
++                        orbitalLastDetachedId = 0;
++                        if (attached) {
++                            ProgressiveCore::uni_layout(&orbitalUni);
++                            flyOrbitalCameraTo(MONITOR, hub, true);
++                            if (const auto w = orbitalBodyWindows[hub->id].lock()) {
++                                closeOnWindow = w;
++                                rememberSelection(w);
++                            }
++                            return true;
++                        }
++                    }
++                }
++            }
 +            if (!hovered && orbitalLastDetachedId != 0) {
 +                if (auto* lastDetached = ProgressiveCore::uni_find(&orbitalUni, orbitalLastDetachedId);
 +                    lastDetached && !lastDetached->parent && ProgressiveCore::uni_child_count(&orbitalUni, lastDetached) == 0) {
@@ -2904,8 +3470,19 @@ index 0000000..24c7694
 +            }
 +        }
 +        auto* root = ProgressiveCore::uni_root_of(curBody);
-+        if (ProgressiveCore::uni_disband(&orbitalUni, root) > 0)
++        std::vector<int> groupIds;
++        for (int i = 0; i < orbitalUni.n; ++i) {
++            auto* b = orbitalUni.bodies[i];
++            if (b && b != root && ProgressiveCore::uni_is_ancestor(root, b))
++                groupIds.push_back(b->id);
++        }
++        if (ProgressiveCore::uni_disband(&orbitalUni, root) > 0) {
++            orbitalLastDisbandHubId = root->id;
++            orbitalLastDisbandedIds = std::move(groupIds);
++            orbitalLastDetachedId   = 0;
 +            orbitalShockwaves.push_back(SOrbitalShockwave{.pos = root->pos, .t0 = orbitalUni.time, .maxR = 320.F});
++            fitAllOrbitalBodies(MONITOR);
++        }
 +        damage();
 +        return true;
 +    }
@@ -2919,6 +3496,9 @@ index 0000000..24c7694
 +            if (b != planet)
 +                ProgressiveCore::uni_attach(&orbitalUni, b, planet);
 +        }
++        orbitalLastDisbandHubId = 0;
++        orbitalLastDisbandedIds.clear();
++        orbitalLastDetachedId = 0;
 +        ProgressiveCore::uni_layout(&orbitalUni);
 +        flyOrbitalCameraTo(MONITOR, planet, true);
 +        return true;
@@ -2938,8 +3518,360 @@ index 0000000..24c7694
 +    }
 +    return false;
 +}
+diff --git a/OverviewManager.cpp b/OverviewManager.cpp
+index 46cac96..a285089 100644
+--- a/OverviewManager.cpp
++++ b/OverviewManager.cpp
+@@ -1,6 +1,8 @@
+ #include "IOverview.hpp"
+ 
+ #include <algorithm>
++#include <filesystem>
++#include <fstream>
+ 
+ #include <hyprland/src/desktop/state/FocusState.hpp>
+ #include <hyprland/src/output/Monitor.hpp>
+@@ -60,8 +62,15 @@ void registerScrollOverview(const SP<IOverview>& overview) {
+     if (!overview || std::ranges::find(g_scrollOverviews, overview) != g_scrollOverviews.end())
+         return;
+ 
++    const bool wasEmpty = g_scrollOverviews.empty();
+     g_scrollOverviews.emplace_back(overview);
+     g_pScrollOverview = overview;
++
++    if (wasEmpty) {
++        try {
++            std::ofstream{"/tmp/phantom_active"}.close();
++        } catch (...) {}
++    }
+ }
+ 
+ void unregisterScrollOverview(IOverview* overview) {
+@@ -70,6 +79,12 @@ void unregisterScrollOverview(IOverview* overview) {
+ 
+     std::erase_if(g_scrollOverviews, [overview](const auto& candidate) { return candidate.get() == overview; });
+     g_pScrollOverview = activeScrollOverview();
++
++    if (g_scrollOverviews.empty()) {
++        try {
++            std::filesystem::remove("/tmp/phantom_active");
++        } catch (...) {}
++    }
+ }
+ 
+ void unregisterScrollOverviewForMonitor(PHLMONITOR monitor) {
+@@ -82,5 +97,8 @@ void clearScrollOverviews() {
+     auto overviews = std::move(g_scrollOverviews);
+     g_scrollOverviews.clear();
+     g_pScrollOverview.reset();
++    try {
++        std::filesystem::remove("/tmp/phantom_active");
++    } catch (...) {}
+     overviews.clear();
+ }
+diff --git a/OverviewPassElement.cpp b/OverviewPassElement.cpp
+index 524ffc3..09c34c1 100644
+--- a/OverviewPassElement.cpp
++++ b/OverviewPassElement.cpp
+@@ -39,51 +39,39 @@ static CRegion roundedRectRegion(const CBox& box, int rounding, float roundingPo
+     if (radius <= 0)
+         return CRegion{ROUNDEDBOX};
+ 
+-    CRegion    region;
+-    const auto power = std::max(roundingPower, 0.1F);
+-
+-    auto insetForRow = [radius, h, power](int row) {
+-        const double rowCenter = row + 0.5;
+-        double       dy        = 0.0;
+-
+-        if (rowCenter < radius)
+-            dy = radius - rowCenter;
+-        else if (rowCenter > h - radius)
+-            dy = rowCenter - (h - radius);
+-
++    CRegion      region;
++    const auto   power     = std::max(roundingPower, 0.1F);
++    const double radiusPow = std::pow(radius, power);
++    const int    midStart  = radius;
++    const int    midEnd    = h - radius;
++
++    auto insetForCornerRow = [radius, power, radiusPow](int cornerRow) {
++        const double dy = radius - (cornerRow + 0.5);
+         if (dy <= 0.0)
+             return 0;
+-
+-        const double radiusPow = std::pow(radius, power);
+-        const double inner     = std::pow(std::max(0.0, radiusPow - std::pow(dy, power)), 1.0 / power);
++        const double inner = std::pow(std::max(0.0, radiusPow - std::pow(dy, power)), 1.0 / power);
+         return std::clamp(sc<int>(std::ceil(radius - inner)), 0, radius);
+     };
+ 
+     int runStart = 0;
+-    int runInset = insetForRow(0);
+-
+-    auto addRun = [&](int from, int to, int inset) {
+-        if (to <= from)
+-            return;
+-
+-        const int width = w - inset * 2;
+-        if (width <= 0)
+-            return;
+-
+-        region.add(CBox{x + inset, y + from, width, to - from});
+-    };
+-
+-    for (int row = 1; row < h; ++row) {
+-        const int inset = insetForRow(row);
++    int runInset = insetForCornerRow(0);
++    for (int row = 1; row < radius; ++row) {
++        const int inset = insetForCornerRow(row);
+         if (inset == runInset)
+             continue;
+-
+-        addRun(runStart, row, runInset);
++        if (w - runInset * 2 > 0) {
++            region.add(CBox{x + runInset, y + runStart, w - runInset * 2, row - runStart});
++            region.add(CBox{x + runInset, y + h - row, w - runInset * 2, row - runStart});
++        }
+         runStart = row;
+         runInset = inset;
+     }
+-
+-    addRun(runStart, h, runInset);
++    if (radius > runStart && w - runInset * 2 > 0) {
++        region.add(CBox{x + runInset, y + runStart, w - runInset * 2, radius - runStart});
++        region.add(CBox{x + runInset, y + h - radius, w - runInset * 2, radius - runStart});
++    }
++    if (midEnd > midStart)
++        region.add(CBox{x, y + midStart, w, midEnd - midStart});
+ 
+     return region;
+ }
+@@ -92,21 +80,21 @@ CScrollOverviewPassElement::CScrollOverviewPassElement() {
+     ;
+ }
+ 
+-std::vector<UP<IPassElement>> CScrollOverviewPassElement::draw() {
++std::vector<UP<IPassElement>> CScrollOverviewPassElement::draw(Render::CRenderContext& ctx) {
+     if (const auto overview = activeScrollOverview())
+         overview->fullRender();
+     return {};
+ }
+ 
+-bool CScrollOverviewPassElement::needsLiveBlur() {
++bool CScrollOverviewPassElement::needsLiveBlur(Render::CRenderContext& ctx) {
+     return false;
+ }
+ 
+-bool CScrollOverviewPassElement::needsPrecomputeBlur() {
++bool CScrollOverviewPassElement::needsPrecomputeBlur(Render::CRenderContext& ctx) {
+     return false;
+ }
+ 
+-std::optional<CBox> CScrollOverviewPassElement::boundingBox() {
++std::optional<CBox> CScrollOverviewPassElement::boundingBox(Render::CRenderContext& ctx) {
+     const auto overview = activeScrollOverview();
+     if (!overview || !overview->pMonitor)
+         return std::nullopt;
+@@ -114,7 +102,7 @@ std::optional<CBox> CScrollOverviewPassElement::boundingBox() {
+     return CBox{{}, overview->pMonitor->m_size};
+ }
+ 
+-CRegion CScrollOverviewPassElement::opaqueRegion() {
++CRegion CScrollOverviewPassElement::opaqueRegion(Render::CRenderContext& ctx) {
+     const auto overview = activeScrollOverview();
+     if (!overview || !overview->pMonitor)
+         return CRegion{};
+@@ -126,26 +114,26 @@ COverviewShadowPassElement::COverviewShadowPassElement(const SData& data_) : dat
+     ;
+ }
+ 
+-std::vector<UP<IPassElement>> COverviewShadowPassElement::draw() {
++std::vector<UP<IPassElement>> COverviewShadowPassElement::draw(Render::CRenderContext& ctx) {
+     const auto MONITOR = data.monitor.lock();
+     const bool HASVISIBLECOLOR = std::ranges::any_of(data.color.m_colors, [](const CHyprColor& color) { return color.a > 0.F; });
+     if (!MONITOR || data.fullBox.width < 1 || data.fullBox.height < 1 || data.range <= 0 || !HASVISIBLECOLOR || data.alpha <= 0.F)
+         return {};
+ 
+-    CRegion shadowDamage = g_pHyprRenderer->m_renderData.damage.copy().intersect(data.fullBox);
++    CRegion shadowDamage = ctx.m_data.damage.copy().intersect(data.fullBox);
+     if (data.ignoreWindow)
+         shadowDamage.subtract(roundedRectRegion(data.cutoutBox, data.rounding + 1, data.roundingPower));
+ 
+     if (shadowDamage.empty())
+         return {};
+ 
+-    const auto SAVEDDAMAGE       = g_pHyprRenderer->m_renderData.damage;
+-    const auto SAVEDCURRENTWINDOW = g_pHyprRenderer->m_renderData.currentWindow;
+-    g_pHyprRenderer->m_renderData.damage = shadowDamage;
+-    g_pHyprRenderer->m_renderData.currentWindow.reset();
+-    auto restoreRenderData = Hyprutils::Utils::CScopeGuard([SAVEDDAMAGE, SAVEDCURRENTWINDOW] {
+-        g_pHyprRenderer->m_renderData.damage        = SAVEDDAMAGE;
+-        g_pHyprRenderer->m_renderData.currentWindow = SAVEDCURRENTWINDOW;
++    const auto SAVEDDAMAGE        = ctx.m_data.damage;
++    const auto SAVEDCURRENTWINDOW = ctx.m_data.currentWindow;
++    ctx.m_data.damage             = shadowDamage;
++    ctx.m_data.currentWindow.reset();
++    auto restoreRenderData = Hyprutils::Utils::CScopeGuard([&ctx, SAVEDDAMAGE, SAVEDCURRENTWINDOW] {
++        ctx.m_data.damage        = SAVEDDAMAGE;
++        ctx.m_data.currentWindow = SAVEDCURRENTWINDOW;
+     });
+ 
+     std::optional<int> previousRenderPower;
+@@ -161,20 +149,20 @@ std::vector<UP<IPassElement>> COverviewShadowPassElement::draw() {
+         ScrollOverview::Config::setValue("decoration:shadow:render_power", *previousRenderPower);
+     });
+ 
+-    Render::GL::g_pHyprOpenGL->renderRoundedShadow(data.fullBox, data.rounding, data.roundingPower, data.range, data.color, std::clamp(data.alpha, 0.F, 1.F));
++    Render::GL::g_pHyprOpenGL->renderRoundedShadow(ctx, data.fullBox, data.rounding, data.roundingPower, data.range, data.color, std::clamp(data.alpha, 0.F, 1.F), Render::SWindowRenderPresentation{});
+ 
+     return {};
+ }
+ 
+-bool COverviewShadowPassElement::needsLiveBlur() {
++bool COverviewShadowPassElement::needsLiveBlur(Render::CRenderContext& ctx) {
+     return false;
+ }
+ 
+-bool COverviewShadowPassElement::needsPrecomputeBlur() {
++bool COverviewShadowPassElement::needsPrecomputeBlur(Render::CRenderContext& ctx) {
+     return false;
+ }
+ 
+-std::optional<CBox> COverviewShadowPassElement::boundingBox() {
++std::optional<CBox> COverviewShadowPassElement::boundingBox(Render::CRenderContext& ctx) {
+     const auto MONITOR = data.monitor.lock();
+     if (!MONITOR)
+         return std::nullopt;
+@@ -182,6 +170,6 @@ std::optional<CBox> COverviewShadowPassElement::boundingBox() {
+     return data.fullBox.copy().scale(1.F / MONITOR->m_scale).round();
+ }
+ 
+-CRegion COverviewShadowPassElement::opaqueRegion() {
++CRegion COverviewShadowPassElement::opaqueRegion(Render::CRenderContext& ctx) {
+     return {};
+ }
+diff --git a/OverviewPassElement.hpp b/OverviewPassElement.hpp
+index ea59be9..e3eef3b 100644
+--- a/OverviewPassElement.hpp
++++ b/OverviewPassElement.hpp
+@@ -8,14 +8,14 @@ class CScrollOverviewPassElement : public IPassElement {
+     CScrollOverviewPassElement();
+     ~CScrollOverviewPassElement() override = default;
+ 
+-    std::vector<UP<IPassElement>> draw() override;
++    std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override;
+     ePassElementType              type() override {
+         return EK_CUSTOM;
+     }
+-    bool                          needsLiveBlur() override;
+-    bool                          needsPrecomputeBlur() override;
+-    std::optional<CBox>           boundingBox() override;
+-    CRegion                       opaqueRegion() override;
++    bool                          needsLiveBlur(Render::CRenderContext& ctx) override;
++    bool                          needsPrecomputeBlur(Render::CRenderContext& ctx) override;
++    std::optional<CBox>           boundingBox(Render::CRenderContext& ctx) override;
++    CRegion                       opaqueRegion(Render::CRenderContext& ctx) override;
+ 
+     const char*                   passName() override {
+         return "CScrollOverviewPassElement";
+@@ -40,14 +40,14 @@ class COverviewShadowPassElement : public IPassElement {
+     COverviewShadowPassElement(const SData& data_);
+     ~COverviewShadowPassElement() override = default;
+ 
+-    std::vector<UP<IPassElement>> draw() override;
++    std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override;
+     ePassElementType              type() override {
+         return EK_CUSTOM;
+     }
+-    bool                          needsLiveBlur() override;
+-    bool                          needsPrecomputeBlur() override;
+-    std::optional<CBox>           boundingBox() override;
+-    CRegion                       opaqueRegion() override;
++    bool                          needsLiveBlur(Render::CRenderContext& ctx) override;
++    bool                          needsPrecomputeBlur(Render::CRenderContext& ctx) override;
++    std::optional<CBox>           boundingBox(Render::CRenderContext& ctx) override;
++    CRegion                       opaqueRegion(Render::CRenderContext& ctx) override;
+ 
+     const char*                   passName() override {
+         return "COverviewShadowPassElement";
+diff --git a/OverviewRender.cpp b/OverviewRender.cpp
+index acab1a3..1a049b8 100644
+--- a/OverviewRender.cpp
++++ b/OverviewRender.cpp
+@@ -8,11 +8,16 @@
+ namespace OverviewRender {
+ 
+ void flushPass(PHLMONITOR monitor) {
+-    if (!monitor || g_pHyprRenderer->m_renderPass.empty())
++    if (!monitor)
++        return;
++
++    auto& ctx  = g_pHyprRenderer->context();
++    auto& pass = Render::IHyprRenderer::currentPass(ctx);
++    if (pass.empty())
+         return;
+ 
+-    g_pHyprRenderer->m_renderPass.render(CRegion{CBox{{}, monitor->m_transformedSize}});
+-    g_pHyprRenderer->m_renderPass.clear();
++    pass.render(ctx, CRegion{CBox{{}, monitor->m_transformedSize}});
++    pass.clear();
+ }
+ 
+ void queueBlur(const CBox& box, int rounding, float roundingPower, float alpha, bool usePrecomputedBlur) {
+@@ -30,7 +35,7 @@ void queueBlur(const CBox& box, int rounding, float roundingPower, float alpha,
+     data.blur          = true;
+     data.blurA         = alpha;
+     data.xray          = usePrecomputedBlur;
+-    g_pHyprRenderer->m_renderPass.add(makeUnique<CRectPassElement>(data));
++    Render::IHyprRenderer::addPassElement(g_pHyprRenderer->context(), makeUnique<CRectPassElement>(data));
+ }
+ 
+ void renderBlur(PHLMONITOR monitor, const CBox& box, int rounding, float roundingPower, float alpha, bool usePrecomputedBlur) {
+diff --git a/Popups.cpp b/Popups.cpp
+index bbcc2ac..3bf77af 100644
+--- a/Popups.cpp
++++ b/Popups.cpp
+@@ -29,7 +29,7 @@
+ #define private public
+ #define protected public
+ #include <hyprland/src/desktop/view/Popup.hpp>
+-#include <hyprland/src/desktop/view/Window.hpp>
++#include <hyprland/src/desktop/view/window/Window.hpp>
+ #include <hyprland/src/protocols/XDGShell.hpp>
+ #undef protected
+ #undef private
+@@ -37,23 +37,23 @@
+ std::optional<CBox> canvasPopupConstraint(const PHLWINDOW& window);
+ 
+ bool canvasRepositionPopup(Desktop::View::CPopup* popup) {
+-    if (!popup || !popup->m_resource || popup->m_windowOwner.expired())
++    if (!popup || !popup->m_backend || popup->m_windowOwner.expired())
+         return false;
+     const auto CONSTRAINT = canvasPopupConstraint(popup->m_windowOwner.lock());
+     if (!CONSTRAINT)
+         return false;
+-    popup->m_resource->applyPositioning(*CONSTRAINT, popup->t1ParentCoords());
++    popup->m_backend->applyPositioning(*CONSTRAINT, popup->t1ParentCoords());
+     return true;
+ }
+ 
+ // Whether any popup of the window is fading in or out.
+ bool popupTreeFading(const PHLWINDOW& window) {
+-    if (!window || window->m_isX11 || !window->m_popupHead)
++    if (!window || window->backend().type() == Desktop::View::eBackendType::WINDOW_BACKEND_X11 || !window->popupHead())
+         return false;
+     bool fading = false;
+-    window->m_popupHead->breadthfirst(
++    window->popupHead()->breadthfirst(
+         [&fading](SP<Desktop::View::CPopup> popup, void*) {
+-            if (popup && popup->m_alpha.get(Desktop::View::POPUP_ALPHA_FADE)->isBeingAnimated())
++            if (popup && popup->alpha()[Desktop::View::POPUP_ALPHA_FADE]->isBeingAnimated())
+                 fading = true;
+         },
+         nullptr);
 diff --git a/Window.cpp b/Window.cpp
-index d81a877..fbf71a3 100644
+index d81a877..0bf5766 100644
 --- a/Window.cpp
 +++ b/Window.cpp
 @@ -9,12 +9,16 @@
@@ -3347,6 +4279,15 @@ index d81a877..fbf71a3 100644
          window->m_ruleApplicator->noShadow().valueOrDefault())
          return;
  
+@@ -621,7 +656,7 @@ static void renderOverviewWindowShadow(PHLMONITOR monitor, const PHLWINDOW& wind
+     const float shadowScale      = std::clamp(PSHADOWSCALE, 0.F, 1.F);
+     const auto  shadowOffset     = Vector2D{PSHADOWOFFSET.x, PSHADOWOFFSET.y} * monitor->m_scale * metrics.renderScale;
+ 
+-    if (rangePx <= 0)
++    if (rangePx <= 1 || windowBox.width < 20.0 || windowBox.height < 20.0)
+         return;
+ 
+     CBox shadowBaseBox = getOverviewOuterBorderBox(windowBox, metrics);
 @@ -632,11 +667,14 @@ static void renderOverviewWindowShadow(PHLMONITOR monitor, const PHLWINDOW& wind
      if (shadowBox.width < 1 || shadowBox.height < 1)
          return;
@@ -3682,6 +4623,26 @@ index b8e4d22..4bfe423 100644
      PHLWINDOW             pseudoFocusWindow;
  };
  
+diff --git a/globals.hpp b/globals.hpp
+index 29f5cdb..f6d546d 100644
+--- a/globals.hpp
++++ b/globals.hpp
+@@ -1,8 +1,15 @@
+ #pragma once
+ 
++#include <cstdint>
++#include <functional>
++#include <string>
+ #include <hyprland/src/plugins/PluginAPI.hpp>
++#include <hyprland/src/desktop/DesktopTypes.hpp>
+ 
+ inline HANDLE SCROLLOVERVIEW_HANDLE = nullptr;
+ 
++using WORKSPACEID = int64_t;
++inline constexpr WORKSPACEID WORKSPACE_INVALID = -1;
++
+ bool ensureScrollOverviewHooks();
+ void disableScrollOverviewHooks();
 diff --git a/main.cpp b/main.cpp
 index 54bcf2e..203744f 100644
 --- a/main.cpp
@@ -4079,7 +5040,7 @@ index 54bcf2e..203744f 100644
      g_unloading = true;
      if (g_stateCommand)
 diff --git a/scrollOverview.cpp b/scrollOverview.cpp
-index 5c9a055..d103eca 100644
+index 5c9a055..2a6acfc 100644
 --- a/scrollOverview.cpp
 +++ b/scrollOverview.cpp
 @@ -32,9 +32,9 @@
@@ -4467,14 +5428,37 @@ index 5c9a055..d103eca 100644
          const auto beginScrollingPanAtPoint = [&](const Vector2D& point) {
              if (layout == ScrollOverview::Config::ELayout::GRID) {
                  beginScrollingPan({});
-@@ -1638,7 +1696,15 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -1634,11 +1692,37 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+         if (submapMouseClickPending) {
+             const bool DRAGTHRESHOLDREACHED = dragStartMouseLocal.distanceSq(lastMousePosLocal) > DRAGTHRESHOLDSQ;
+ 
+-            if (submapMouseClickButton == MAIN_BUTTON && !dragActiveWindow && !scrollingPanPointerDown && DRAGTHRESHOLDREACHED) {
++            if (submapMouseClickButton == MAIN_BUTTON && !dragActiveWindow && !scrollingPanPointerDown && !orbitalDragBody && !orbitalPanning && DRAGTHRESHOLDREACHED) {
                  submapMouseClickPending = false;
                  submapMouseClickButton  = 0;
  
 -                if (!INVERT_DRAG_MODE)
 +                const auto MODS = g_pInputManager ? g_pInputManager->getModsFromAllKBs() : Input::ModifierMask{HL_MODIFIER_NONE};
 +                const bool SUPER_HELD = (MODS & HL_MODIFIER_META) && !(MODS & HL_MODIFIER_ALT);
-+                if (SUPER_HELD) {
++                if (isOrbitalLayout()) {
++                    if (SUPER_HELD) {
++                        const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
++                        if (WINDOW)
++                            beginWindowDrag(WINDOW);
++                        else
++                            beginOrbitalDrag(nullptr, dragStartMouseLocal);
++                    } else if (ScrollOverview::Config::getCanvasSpacePan() && spacePanHeld) {
++                        beginOrbitalDrag(nullptr, dragStartMouseLocal);
++                    } else if (!INVERT_DRAG_MODE) {
++                        const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
++                        if (WINDOW)
++                            beginWindowDrag(WINDOW);
++                        else
++                            beginOrbitalDrag(nullptr, dragStartMouseLocal);
++                    } else {
++                        beginOrbitalDrag(nullptr, dragStartMouseLocal);
++                    }
++                } else if (SUPER_HELD) {
 +                    const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
 +                    if (WINDOW)
 +                        beginWindowDrag(WINDOW);
@@ -4484,7 +5468,7 @@ index 5c9a055..d103eca 100644
                      beginWindowDrag(windowAtOverviewPoint(dragStartMouseLocal));
                  else
                      beginScrollingPanAtPoint(dragStartMouseLocal);
-@@ -1659,22 +1725,41 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -1659,22 +1743,53 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
          }
  
          if (dragPendingPrimary) {
@@ -4494,21 +5478,30 @@ index 5c9a055..d103eca 100644
 -                else if (!INVERT_DRAG_MODE) {
 -                    // In the navigator, empty canvas is something you grab
 -                    // and throw around, like a map.
-+            if (!dragActiveWindow && !scrollingPanPointerDown && !orbitalDragBody && !orbitalPanning && dragStartMouseLocal.distanceSq(lastMousePosLocal) > DRAGTHRESHOLDSQ) {
-+                if (isOrbitalLayout()) {
-                     const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
+-                    const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
 -                    if (!WINDOW && navigatorOwnsPointer())
--                        beginScrollingPanAtPoint(dragStartMouseLocal);
--                    else
-+                    if (WINDOW)
-                         beginWindowDrag(WINDOW);
--                } else
--                    beginScrollingPanAtPoint(dragStartMouseLocal);
-+                    else
++            if (!dragActiveWindow && !scrollingPanPointerDown && !orbitalDragBody && !orbitalPanning && dragStartMouseLocal.distanceSq(lastMousePosLocal) > DRAGTHRESHOLDSQ) {
++                const auto MODS = g_pInputManager ? g_pInputManager->getModsFromAllKBs() : Input::ModifierMask{HL_MODIFIER_NONE};
++                const bool SUPER_HELD = (MODS & HL_MODIFIER_META) && !(MODS & HL_MODIFIER_ALT);
++                if (isOrbitalLayout()) {
++                    if (SUPER_HELD) {
++                        const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
++                        if (WINDOW)
++                            beginWindowDrag(WINDOW);
++                        else
++                            beginOrbitalDrag(nullptr, dragStartMouseLocal);
++                    } else if (ScrollOverview::Config::getCanvasSpacePan() && spacePanHeld) {
 +                        beginOrbitalDrag(nullptr, dragStartMouseLocal);
++                    } else if (!INVERT_DRAG_MODE) {
++                        const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
++                        if (WINDOW)
++                            beginWindowDrag(WINDOW);
++                        else
++                            beginOrbitalDrag(nullptr, dragStartMouseLocal);
++                    } else {
++                        beginOrbitalDrag(nullptr, dragStartMouseLocal);
++                    }
 +                } else {
-+                    const auto MODS = g_pInputManager ? g_pInputManager->getModsFromAllKBs() : Input::ModifierMask{HL_MODIFIER_NONE};
-+                    const bool SUPER_HELD = (MODS & HL_MODIFIER_META) && !(MODS & HL_MODIFIER_ALT);
 +                    if (SUPER_HELD) {
 +                        const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
 +                        if (WINDOW)
@@ -4516,7 +5509,11 @@ index 5c9a055..d103eca 100644
 +                        else
 +                            beginScrollingPanAtPoint(dragStartMouseLocal);
 +                    } else if (isCanvasDesktop() && spacePanHeld)
-+                        beginScrollingPanAtPoint(dragStartMouseLocal);
+                         beginScrollingPanAtPoint(dragStartMouseLocal);
+-                    else
+-                        beginWindowDrag(WINDOW);
+-                } else
+-                    beginScrollingPanAtPoint(dragStartMouseLocal);
 +                    else if (!INVERT_DRAG_MODE) {
 +                        // In the navigator, empty canvas is something you grab
 +                        // and throw around, like a map.
@@ -4537,7 +5534,7 @@ index 5c9a055..d103eca 100644
          if (dragActiveWindow)
              updateWindowDrag();
  
-@@ -1693,6 +1778,59 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -1693,6 +1808,61 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
              updateNavigatorHover();
          else if (isCanvasDesktop() && !dragPendingPrimary && !resizePointerDown && !scrollingPanPointerDown && !dragActiveWindow && !resizeActiveWindow)
              forwardCanvasPointerMotion();
@@ -4571,8 +5568,6 @@ index 5c9a055..d103eca 100644
 +                    }
 +                } else {
 +                    setCanvasCursor("left_ptr");
-+                    if (isOrbitalLayout() && ScrollOverview::Config::getOrbitalWallpaperParallax() > 0.001F)
-+                        damage();
 +                    size_t     hoverEmptyWsIdx = viewportCurrentWorkspace;
 +                    const auto HOVERWS         = workspaceAtOverviewCursor(&hoverEmptyWsIdx);
 +                    if (HOVERWS) {
@@ -4594,10 +5589,14 @@ index 5c9a055..d103eca 100644
 +                }
 +            }
 +        }
++
++        if (isOrbitalLayout() && !orbitalFrameArmed && ScrollOverview::Config::getOrbitalWallpaperParallax() > 0.001F &&
++            orbitalBackdropCursor.distanceSq(lastMousePosLocal) > 0.25)
++            damage();
  
          //  highlightHoverDebug();
      };
-@@ -1753,13 +1891,13 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -1753,13 +1923,13 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
              return;
          }
  
@@ -4613,7 +5612,7 @@ index 5c9a055..d103eca 100644
  
              const auto MONITOR = pMonitor.lock();
              const auto RAWLOCAL = MONITOR ? (g_pInputManager->getMouseCoordsInternal() - MONITOR->m_position) * MONITOR->m_scale : lastMousePosLocal;
-@@ -1888,7 +2026,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -1888,7 +2058,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
              if (!shouldRunDefaultClickAction(button))
                  return;
  
@@ -4622,7 +5621,7 @@ index 5c9a055..d103eca 100644
                  size_t workspaceIdx = 0;
                  const auto WINDOW = windowAtOverviewCursor(&workspaceIdx);
                  if (WINDOW && navigatorOwnsPointer() && button == MAIN_BUTTON)
-@@ -1898,19 +2036,53 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -1898,24 +2068,61 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
                  return;
              }
  
@@ -4663,25 +5662,44 @@ index 5c9a055..d103eca 100644
          };
          const auto     finishWindowDragOrClick = [&](uint32_t button, bool allowClick) {
              const float CLICK_MAX_DRAG_DISTANCE = 10.F * (pMonitor ? pMonitor->m_scale : 1.F);
- 
++            const bool  SUPER_ALT_PANNED        = superAltButtonPanDist > 6.0;
++            superAltButtonPanDist               = 0.0;
++            const bool  EFFECTIVE_ALLOW_CLICK   = allowClick && !SUPER_ALT_PANNED;
++
 +            if (isOrbitalLayout() && (orbitalDragBody || orbitalPanning)) {
 +                const bool isClick = dragStartMouseLocal.distanceSq(lastMousePosLocal) < CLICK_MAX_DRAG_DISTANCE * CLICK_MAX_DRAG_DISTANCE;
 +                endOrbitalDrag();
 +                clearDragPending();
-+                if (isClick && allowClick)
++                if (isClick && EFFECTIVE_ALLOW_CLICK)
 +                    performClickAction(button);
 +                else
 +                    clearSubmapMouseClickPending();
 +                return;
 +            }
-+
+ 
              if (dragActiveWindow) {
                  if (dragStartMouseLocal.distanceSq(lastMousePosLocal) < CLICK_MAX_DRAG_DISTANCE * CLICK_MAX_DRAG_DISTANCE) {
                      clearDragPending();
-@@ -1948,6 +2120,14 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+ 
+-                    if (allowClick)
++                    if (EFFECTIVE_ALLOW_CLICK)
+                         performClickAction(button);
+                     else
+                         clearSubmapMouseClickPending();
+@@ -1930,7 +2137,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+ 
+             clearDragPending();
+ 
+-            if (allowClick)
++            if (EFFECTIVE_ALLOW_CLICK)
+                 performClickAction(button);
+             else
+                 clearSubmapMouseClickPending();
+@@ -1948,6 +2155,15 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
              lastMousePosLocal = getOverviewMousePosLocal(pMonitor.lock());
  
              if (event.state == WL_POINTER_BUTTON_STATE_PRESSED) {
++                superAltButtonPanDist = 0.0;
 +                const auto MODS = g_pInputManager ? g_pInputManager->getModsFromAllKBs() : Input::ModifierMask{HL_MODIFIER_NONE};
 +                const bool SUPER_HELD = (MODS & HL_MODIFIER_META) && !(MODS & HL_MODIFIER_ALT);
 +                if (SUPER_HELD) {
@@ -4693,7 +5711,7 @@ index 5c9a055..d103eca 100644
                  if (beginSubmapMouseClickPending(event.button))
                      return;
  
-@@ -1964,6 +2144,23 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -1964,6 +2180,23 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
              return;
          }
  
@@ -4717,7 +5735,7 @@ index 5c9a055..d103eca 100644
          if (event.button == SECONDARY_DRAG_BUTTON && !INVERT_DRAG_MODE) {
              lastMousePosLocal = getOverviewMousePosLocal(pMonitor.lock());
  
-@@ -2087,7 +2284,51 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -2087,7 +2320,60 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
  
          markCanvasCameraActive(pMonitor.lock());
  
@@ -4727,12 +5745,21 @@ index 5c9a055..d103eca 100644
 +
 +        if (isOrbitalLayout()) {
 +            info.cancelled = true;
++            const float scrollFactor = ScrollOverview::Config::getTouchpadScrollFactor();
++            const float effFactor    = scrollFactor > 0 ? scrollFactor : 1.F;
 +            if (e.axis == WL_POINTER_AXIS_VERTICAL_SCROLL && e.delta != 0.0) {
-+                const float scrollFactor = ScrollOverview::Config::getTouchpadScrollFactor();
-+                const float sensitivity  = (e.source == WL_POINTER_AXIS_SOURCE_WHEEL ? 0.008F : 0.0035F) * (scrollFactor > 0 ? scrollFactor : 1.F);
-+                const float factor       = std::exp(-sc<float>(e.delta) * sensitivity);
-+                const auto  mousePos     = getOverviewMousePosLocal(pMonitor.lock());
++                if (SUPER_ALT && orbitalCam.follow) {
++                    ProgressiveCore::cam_release(&orbitalCam);
++                    orbitalUserPanned = true;
++                }
++                const float sensitivity = (e.source == WL_POINTER_AXIS_SOURCE_WHEEL ? 0.008F : 0.0035F) * effFactor;
++                const float factor      = std::exp(-sc<float>(e.delta) * sensitivity);
++                const auto  mousePos    = getOverviewMousePosLocal(pMonitor.lock());
++                lastMousePosLocal       = mousePos;
 +                zoomOrbitalBy(factor, &mousePos);
++            } else if (e.axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL && e.delta != 0.0) {
++                if (const auto MONITOR = pMonitor.lock())
++                    panOrbitalBy({-sc<double>(e.delta) * effFactor * MONITOR->m_scale, 0.0}, false, false);
 +            }
 +            return;
 +        }
@@ -4770,7 +5797,7 @@ index 5c9a055..d103eca 100644
              info.cancelled = true;
              const auto MODS      = g_pInputManager->getModsFromAllKBs();
              const bool NAVIGATOR = navigatorOwnsPointer();
-@@ -2175,11 +2416,13 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -2175,11 +2461,13 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
              return;
  
          if (window) {
@@ -4786,7 +5813,7 @@ index 5c9a055..d103eca 100644
          }
  
          rebuildPending = true;
-@@ -2203,7 +2446,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -2203,7 +2491,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
          const auto overviewWindow = getOverviewWindowToShow(window);
          const auto fullscreenWindow = overviewWindow && overviewWindow->m_workspace ? getOverviewWindowToShow(Fullscreen::controller()->getFullscreenWindow(overviewWindow->m_workspace)) : PHLWINDOW{};
  
@@ -4795,7 +5822,21 @@ index 5c9a055..d103eca 100644
              emitFullscreenVisibilityState(fullscreenWindow, true);
          else
              emitFullscreenVisibilityState(overviewWindow, true);
-@@ -2322,16 +2565,43 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -2311,27 +2599,56 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+             return;
+         }
+ 
+-        if (isCanvasDesktop() && ScrollOverview::Config::getCanvasSpacePan() && KEYSYM == XKB_KEY_space) {
++        if ((isCanvasDesktop() || isOrbitalLayout()) && ScrollOverview::Config::getCanvasSpacePan() && KEYSYM == XKB_KEY_space) {
+             spacePanHeld = event.state == WL_KEYBOARD_KEY_STATE_PRESSED;
+             info.cancelled = true;
+             if (!spacePanHeld && scrollingPanPointerDown)
+                 endScrollingPan();
++            if (!spacePanHeld && orbitalPanning)
++                endOrbitalDrag();
+             return;
+         }
+ 
          if (event.state != WL_KEYBOARD_KEY_STATE_PRESSED)
              return;
  
@@ -4843,7 +5884,7 @@ index 5c9a055..d103eca 100644
  
          switch (KEYSYM) {
              case XKB_KEY_Left:
-@@ -2350,32 +2620,59 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -2350,32 +2667,59 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
              case XKB_KEY_KP_Down:
                  moveSelection("down");
                  break;
@@ -4913,7 +5954,7 @@ index 5c9a055..d103eca 100644
      };
  
      auto onPinchEnd = [this](IPointer::SPinchEndEvent, Event::SCallbackInfo& info) {
-@@ -2383,10 +2680,36 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -2383,10 +2727,47 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
              return;
  
          canvasPinching = false;
@@ -4939,6 +5980,17 @@ index 5c9a055..d103eca 100644
 +                if (!MONITOR)
 +                    return;
 +
++                const bool buttonDown = dragPendingPrimary || submapMouseClickPending;
++                if (buttonDown)
++                    superAltButtonPanDist += e.delta.size();
++
++                if (isOrbitalLayout()) {
++                    if (scrollOverviews().size() > 1 && scrollOverviewAt(g_pInputManager->getMouseCoordsInternal()).get() != this)
++                        return;
++                    panOrbitalBy(e.delta, true, !buttonDown);
++                    return;
++                }
++
 +                const auto SAFEFACTOR = std::max(scale->value(), 0.01F) * std::max(MONITOR->m_scale, 0.01F);
 +                const float INFINITY_SENSITIVITY = 1.0F * ScrollOverview::Config::getPanSensitivity();
 +                const auto DELTAGLOBAL = e.delta * (INFINITY_SENSITIVITY / SAFEFACTOR);
@@ -4951,7 +6003,7 @@ index 5c9a055..d103eca 100644
      touchMoveHook = Event::bus()->m_events.input.touch.motion.listen(onTouchMove);
      mouseAxisHook = Event::bus()->m_events.input.mouse.axis.listen(onMouseAxis);
      pinchBeginHook = Event::bus()->m_events.gesture.pinch.begin.listen(onPinchBegin);
-@@ -2401,7 +2724,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
+@@ -2401,7 +2782,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
      windowMoveHook      = Event::bus()->m_events.window.moveToWorkspace.listen(onWindowMove);
      windowActiveHook    = Event::bus()->m_events.window.active.listen(onWindowActive);
      windowFullscreenHook = Event::bus()->m_events.window.fullscreen.listen(onWindowFullscreen);
@@ -4960,7 +6012,7 @@ index 5c9a055..d103eca 100644
      workspaceRemovedHook = Event::bus()->m_events.workspace.removed.listen(onWorkspaceLifecycle);
      activateSubmapIfConfigured();
      if (isCanvasDesktop() || !usesSubmapKeybinds)
-@@ -2445,7 +2768,7 @@ static void renderOverviewLayerLevel(PHLMONITOR monitor, uint32_t layer, const C
+@@ -2445,7 +2826,7 @@ static void renderOverviewLayerLevel(PHLMONITOR monitor, uint32_t layer, const C
              modif.modifs.emplace_back(Render::SRenderModifData::RMOD_TYPE_SCALE, renderScale);
              modif.modifs.emplace_back(Render::SRenderModifData::RMOD_TYPE_TRANSLATE, workspaceBox.pos());
  
@@ -4969,7 +6021,7 @@ index 5c9a055..d103eca 100644
              pushedRenderHints = true;
          }
  
-@@ -2456,14 +2779,14 @@ static void renderOverviewLayerLevel(PHLMONITOR monitor, uint32_t layer, const C
+@@ -2456,14 +2837,14 @@ static void renderOverviewLayerLevel(PHLMONITOR monitor, uint32_t layer, const C
  			lsAlpha->setValueAndWarp(previousAlpha * std::clamp(alpha, 0.F, 1.F));
  		}
  
@@ -4986,7 +6038,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::renderWallpaperLayers(PHLMONITOR monitor, const CBox& workspaceBox, float renderScale, const Time::steady_tp& now, float alpha) {
-@@ -2477,13 +2800,13 @@ void CScrollOverview::renderGlobalWallpaper(PHLMONITOR monitor, const Time::stea
+@@ -2477,13 +2858,13 @@ void CScrollOverview::renderGlobalWallpaper(PHLMONITOR monitor, const Time::stea
      if (!monitor)
          return;
  
@@ -5002,7 +6054,7 @@ index 5c9a055..d103eca 100644
      }
  }
  
-@@ -2508,7 +2831,7 @@ void CScrollOverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperM
+@@ -2508,7 +2889,7 @@ void CScrollOverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperM
  
      const auto FBSIZE     = monitor->m_pixelSize;
      const auto RENDERSIZE = monitor->m_transformedSize;
@@ -5011,7 +6063,7 @@ index 5c9a055..d103eca 100644
      if (!backdropBlurFB)
          backdropBlurFB = g_pHyprRenderer->createFB("spatialoverview_backdrop_blur");
  
-@@ -2523,14 +2846,14 @@ void CScrollOverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperM
+@@ -2523,14 +2904,14 @@ void CScrollOverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperM
      if (!backdropBlurDirty)
          return;
  
@@ -5030,7 +6082,7 @@ index 5c9a055..d103eca 100644
          renderGlobalWallpaper(monitor, now);
          OverviewRender::flushPass(monitor);
      }
-@@ -2540,22 +2863,25 @@ void CScrollOverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperM
+@@ -2540,22 +2921,25 @@ void CScrollOverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperM
      // wallpaper cache is static, so this cost is paid only when it is dirty.
      const int ITERATIONS = 1 + sc<int>(std::round(BLURSTRENGTH * 3.F));
      for (int iteration = 0; iteration < ITERATIONS; ++iteration) {
@@ -5062,7 +6114,7 @@ index 5c9a055..d103eca 100644
              CTexPassElement::SRenderData{
                  .tex    = BLURREDTEX,
                  .box    = CBox{0, 0, RENDERSIZE.x, RENDERSIZE.y},
-@@ -2569,7 +2895,53 @@ void CScrollOverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperM
+@@ -2569,7 +2953,48 @@ void CScrollOverview::updateBackdropBlurCache(PHLMONITOR monitor, int wallpaperM
  
  CScrollOverview::SBackdropTransform CScrollOverview::canvasBackdropTransform(PHLMONITOR monitor, float renderScale) const {
      SBackdropTransform result;
@@ -5075,38 +6127,33 @@ index 5c9a055..d103eca 100644
 +        if (PROGRESS <= 0.001F)
 +            return result;
 +
-+        const double baseWpZoom = ScrollOverview::Config::getOrbitalWallpaperZoom();
++        const double baseWpZoom  = ScrollOverview::Config::getOrbitalWallpaperZoom();
 +        const double parStrength = ScrollOverview::Config::getOrbitalWallpaperParallax();
-+        double       relCamZoom = 1.0;
++        double       relCamZoom  = 1.0;
 +        if (orbitalUniInit) {
-+            const auto* refBody = orbitalCam.follow ? orbitalCam.follow : (orbitalUni.n > 0 ? ProgressiveCore::uni_root_of(orbitalUni.bodies[0]) : nullptr);
-+            const double fitZ   = orbitalSystemFitZoom(monitor, refBody);
-+            if (fitZ > 0.01)
-+                relCamZoom = std::clamp(std::pow(orbitalCam.cur.zoom / fitZ, 0.18), 0.92, 1.32);
++            const double refZ    = std::max(0.05, orbitalBackdropRefZoom > 0.0 ? orbitalBackdropRefZoom : 1.0);
++            const double logZoom = std::log(std::max(1e-6, orbitalCam.cur.zoom) / refZ);
++            relCamZoom           = std::exp(0.14 * std::clamp(logZoom, -7.5, 4.5));
 +        }
 +
-+        const double targetScale = std::clamp(baseWpZoom * relCamZoom, 1.02, 1.6);
++        const double targetScale = std::clamp(baseWpZoom * relCamZoom, 0.40, 2.40);
 +        result.scale             = sc<float>(1.0 + (targetScale - 1.0) * PROGRESS);
 +
 +        if (parStrength > 0.001 && orbitalUniInit) {
 +            const float    monScale = std::max(0.01F, monitor->m_scale);
 +            const Vector2D full     = monitor->m_transformedSize;
 +            const Vector2D center   = full * 0.5;
-+            const Vector2D cursor   = lastMousePosLocal;
++            const Vector2D cursor   = orbitalBackdropCursorInit ? orbitalBackdropCursor : lastMousePosLocal;
++            const double   panZoom  = std::max(1e-4, orbitalCam.cur.zoom);
 +
 +            Vector2D shift{};
-+            shift.x -= orbitalCam.cur.target.x * 0.14 * monScale * parStrength;
-+            shift.y -= orbitalCam.cur.target.z * 0.14 * monScale * parStrength;
++            shift.x -= orbitalCam.cur.target.x * panZoom * 0.14 * monScale * parStrength;
++            shift.y -= orbitalCam.cur.target.z * panZoom * 0.14 * monScale * parStrength;
 +            shift.x -= orbitalCam.cur.yaw * 160.0 * monScale * parStrength;
 +            shift.y += (orbitalCam.cur.pitch - M_PI * 0.5) * 140.0 * monScale * parStrength;
-+            shift.x += (center.x - cursor.x) * 0.055 * parStrength;
-+            shift.y += (center.y - cursor.y) * 0.055 * parStrength;
-+            shift = shift * PROGRESS;
-+
-+            const double marginX = std::max(0.0, (result.scale - 1.0) * full.x * 0.48);
-+            const double marginY = std::max(0.0, (result.scale - 1.0) * full.y * 0.48);
-+            result.offset.x      = std::clamp(shift.x, -marginX, marginX);
-+            result.offset.y      = std::clamp(shift.y, -marginY, marginY);
++            shift.x += (center.x - cursor.x) * 0.045 * parStrength;
++            shift.y += (center.y - cursor.y) * 0.045 * parStrength;
++            result.offset = shift * PROGRESS;
 +        }
 +
 +        result.active = result.offset.size() > 0.25 || std::abs(result.scale - 1.F) > 0.0005F;
@@ -5117,7 +6164,7 @@ index 5c9a055..d103eca 100644
          return result;
      // At rest the wallpaper stays exactly where the desktop has it, unless
      // parallax is wanted there too; the zoom-out eases it into its layer.
-@@ -2589,12 +2961,12 @@ CScrollOverview::SBackdropTransform CScrollOverview::canvasBackdropTransform(PHL
+@@ -2589,12 +3014,12 @@ CScrollOverview::SBackdropTransform CScrollOverview::canvasBackdropTransform(PHL
  }
  
  bool CScrollOverview::updateBackdropSharpCache(PHLMONITOR monitor, const Time::steady_tp& now) {
@@ -5132,7 +6179,7 @@ index 5c9a055..d103eca 100644
      if (!backdropSharpFB)
          backdropSharpFB = g_pHyprRenderer->createFB("spatialoverview_backdrop_sharp");
      if (!backdropSharpFB)
-@@ -2607,10 +2979,10 @@ bool CScrollOverview::updateBackdropSharpCache(PHLMONITOR monitor, const Time::s
+@@ -2607,10 +3032,10 @@ bool CScrollOverview::updateBackdropSharpCache(PHLMONITOR monitor, const Time::s
      }
  
      if (backdropSharpDirty) {
@@ -5146,7 +6193,7 @@ index 5c9a055..d103eca 100644
          renderGlobalWallpaper(monitor, now);
          OverviewRender::flushPass(monitor);
          backdropSharpDirty = false;
-@@ -2632,7 +3004,7 @@ void CScrollOverview::renderBackdropTiled(PHLMONITOR monitor, const SP<Render::I
+@@ -2632,7 +3057,7 @@ void CScrollOverview::renderBackdropTiled(PHLMONITOR monitor, const SP<Render::I
      const int I0 = sc<int>(std::floor(-ORIGIN.x / TILE.x)), I1 = sc<int>(std::ceil((FULL.x - ORIGIN.x) / TILE.x)) - 1;
      const int J0 = sc<int>(std::floor(-ORIGIN.y / TILE.y)), J1 = sc<int>(std::ceil((FULL.y - ORIGIN.y) / TILE.y)) - 1;
  
@@ -5155,7 +6202,7 @@ index 5c9a055..d103eca 100644
      const auto PREVIOUSTL = RENDERDATA.primarySurfaceUVTopLeft;
      const auto PREVIOUSBR = RENDERDATA.primarySurfaceUVBottomRight;
      auto       restoreUV  = Hyprutils::Utils::CScopeGuard([&RENDERDATA, PREVIOUSTL, PREVIOUSBR] {
-@@ -2650,12 +3022,12 @@ void CScrollOverview::renderBackdropTiled(PHLMONITOR monitor, const SP<Render::I
+@@ -2650,12 +3075,12 @@ void CScrollOverview::renderBackdropTiled(PHLMONITOR monitor, const SP<Render::I
              RENDERDATA.primarySurfaceUVTopLeft     = Vector2D{FLIPX ? 1.0 : 0.0, FLIPY ? 1.0 : 0.0};
              RENDERDATA.primarySurfaceUVBottomRight = Vector2D{FLIPX ? 0.0 : 1.0, FLIPY ? 0.0 : 1.0};
              g_pHyprRenderer->draw(
@@ -5169,7 +6216,7 @@ index 5c9a055..d103eca 100644
                      .allowCustomUV = true,
                  },
                  DAMAGE);
-@@ -2675,12 +3047,11 @@ void CScrollOverview::renderBackdropBlurCache(PHLMONITOR monitor, float alpha, c
+@@ -2675,12 +3100,11 @@ void CScrollOverview::renderBackdropBlurCache(PHLMONITOR monitor, float alpha, c
      const CRegion fullDamage{CBox{0, 0, monitor->m_transformedSize.x, monitor->m_transformedSize.y}};
  
      g_pHyprRenderer->draw(
@@ -5183,7 +6230,7 @@ index 5c9a055..d103eca 100644
          },
          fullDamage);
  }
-@@ -2725,7 +3096,7 @@ float CScrollOverview::workspaceOverviewAxisOffset(size_t workspaceIdx, size_t a
+@@ -2725,7 +3149,7 @@ float CScrollOverview::workspaceOverviewAxisOffset(size_t workspaceIdx, size_t a
      if (!workspaceInsertTransition.active || workspaceIdx >= images.size() || !images[workspaceIdx] || !images[workspaceIdx]->pWorkspace)
          return DEFAULTOFFSET;
  
@@ -5192,7 +6239,7 @@ index 5c9a055..d103eca 100644
      const auto NEWIT       = workspaceInsertTransition.newRelativeOffsets.find(WORKSPACEID);
      if (NEWIT == workspaceInsertTransition.newRelativeOffsets.end())
          return DEFAULTOFFSET;
-@@ -2779,19 +3150,22 @@ Vector2D CScrollOverview::workspaceOverviewOffset(size_t workspaceIdx, size_t ac
+@@ -2779,19 +3203,22 @@ Vector2D CScrollOverview::workspaceOverviewOffset(size_t workspaceIdx, size_t ac
      const int   COLUMNS = std::max(1, ScrollOverview::Config::getGridColumns());
      const float STAGGER = ScrollOverview::Config::getGridStagger();
      const auto  gridPoint = [this, COLUMNS, STAGGER](size_t index) {
@@ -5219,7 +6266,7 @@ index 5c9a055..d103eca 100644
      const float MONITORSCALE = std::max(MONITOR->m_scale, 0.01F);
      const float GAP          = sc<float>(ScrollOverview::Config::getWorkspaceGap());
      const Vector2D PITCH{
-@@ -2816,28 +3190,74 @@ Vector2D CScrollOverview::workspaceOverviewLogicalVectorOffset(size_t workspaceI
+@@ -2816,28 +3243,74 @@ Vector2D CScrollOverview::workspaceOverviewLogicalVectorOffset(size_t workspaceI
      const int   COLUMNS = std::max(1, ScrollOverview::Config::getGridColumns());
      const float STAGGER = ScrollOverview::Config::getGridStagger();
      const auto  gridPoint = [this, COLUMNS, STAGGER](size_t index) {
@@ -5299,7 +6346,7 @@ index 5c9a055..d103eca 100644
          return 1.F;
  
      if (!workspaceInsertTransition.transitionFadeIn)
-@@ -2859,22 +3279,32 @@ void CScrollOverview::rebuildWorkspaceImages() {
+@@ -2859,22 +3332,32 @@ void CScrollOverview::rebuildWorkspaceImages() {
  
      for (const auto& w : State::workspaceState()->workspaces()) {
          const auto WORKSPACE = w.lock();
@@ -5339,7 +6386,7 @@ index 5c9a055..d103eca 100644
                  continue;
  
              Vector2D candidate;
-@@ -2885,15 +3315,17 @@ void CScrollOverview::rebuildWorkspaceImages() {
+@@ -2885,15 +3368,17 @@ void CScrollOverview::rebuildWorkspaceImages() {
                  const bool OCCUPIED = std::ranges::any_of(images, [&](const auto& existing) {
                      if (!existing || !existing->pWorkspace)
                          return false;
@@ -5359,7 +6406,7 @@ index 5c9a055..d103eca 100644
      }
  
      if (images.empty()) {
-@@ -2926,7 +3358,7 @@ void CScrollOverview::seedRememberedSelections() {
+@@ -2926,7 +3411,7 @@ void CScrollOverview::seedRememberedSelections() {
          if (!img->pWorkspace)
              continue;
  
@@ -5368,7 +6415,7 @@ index 5c9a055..d103eca 100644
  
          if (const auto it = rememberedSelection.find(WORKSPACEID); it != rememberedSelection.end()) {
              const auto rememberedWindow = getOverviewWindowToShow(it->second.lock());
-@@ -2948,7 +3380,7 @@ void CScrollOverview::rememberSelection(PHLWINDOW window) {
+@@ -2948,7 +3433,7 @@ void CScrollOverview::rememberSelection(PHLWINDOW window) {
      if (!window || !window->m_workspace)
          return;
  
@@ -5377,7 +6424,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::updateWorkspaceOverflow() {
-@@ -2972,7 +3404,7 @@ void CScrollOverview::updateWorkspaceOverflow() {
+@@ -2972,7 +3457,7 @@ void CScrollOverview::updateWorkspaceOverflow() {
  
          for (const auto& windowRef : img->windows) {
              const auto window = getOverviewWindowToShow(windowRef.lock());
@@ -5386,7 +6433,7 @@ index 5c9a055..d103eca 100644
                  continue;
  
              const auto POS  = window->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) - MONITOR->m_position;
-@@ -3008,7 +3440,10 @@ CBox CScrollOverview::workspaceOverviewVisibleBox(size_t workspaceIdx, const CBo
+@@ -3008,7 +3493,10 @@ CBox CScrollOverview::workspaceOverviewVisibleBox(size_t workspaceIdx, const CBo
  }
  
  PHLWINDOW CScrollOverview::windowAtOverviewPoint(const Vector2D& point, size_t* hoveredWorkspaceIdx) const {
@@ -5398,7 +6445,7 @@ index 5c9a055..d103eca 100644
          const auto WINDOW = canvasDesktopWindowAtPoint(point);
          if (WINDOW && hoveredWorkspaceIdx) {
              *hoveredWorkspaceIdx = 0;
-@@ -3044,7 +3479,7 @@ PHLWINDOW CScrollOverview::windowAtOverviewPoint(const Vector2D& point, size_t*
+@@ -3044,7 +3532,7 @@ PHLWINDOW CScrollOverview::windowAtOverviewPoint(const Vector2D& point, size_t*
          if (!isWorkspaceScrolling(wimg->pWorkspace) && shouldShowOverviewWindow(fullscreenWindow)) {
              for (auto it = wimg->windows.rbegin(); it != wimg->windows.rend(); ++it) {
                  const auto window = getOverviewWindowToShow(it->lock());
@@ -5407,7 +6454,7 @@ index 5c9a055..d103eca 100644
                      continue;
  
                  const auto texbox = getOverviewWindowBox(window, MONITOR, scale->value(), viewOffset->value(), offset, layout);
-@@ -3064,7 +3499,7 @@ PHLWINDOW CScrollOverview::windowAtOverviewPoint(const Vector2D& point, size_t*
+@@ -3064,7 +3552,7 @@ PHLWINDOW CScrollOverview::windowAtOverviewPoint(const Vector2D& point, size_t*
          for (const bool floating : {true, false}) {
              for (auto it = wimg->windows.rbegin(); it != wimg->windows.rend(); ++it) {
                  const auto window = getOverviewWindowToShow(it->lock());
@@ -5416,7 +6463,7 @@ index 5c9a055..d103eca 100644
                      continue;
  
                  const auto texbox = getOverviewWindowBox(window, MONITOR, scale->value(), viewOffset->value(), offset, layout);
-@@ -3103,7 +3538,7 @@ PHLWINDOW CScrollOverview::windowClosestToWorkspaceCenter(size_t workspaceIdx) c
+@@ -3103,7 +3591,7 @@ PHLWINDOW CScrollOverview::windowClosestToWorkspaceCenter(size_t workspaceIdx) c
          const auto WINDOW = getOverviewWindowToShow(windowRef.lock());
          if (!shouldShowOverviewWindow(WINDOW))
              continue;
@@ -5425,7 +6472,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          const auto WINDOWBOX = getOverviewWindowBox(WINDOW, MONITOR, SCALE, viewOffset->value(), WORKSPACEOFFSET, layout);
-@@ -3133,7 +3568,7 @@ PHLWINDOW CScrollOverview::windowAtOverviewCursorOnWorkspace(size_t workspaceIdx
+@@ -3133,7 +3621,7 @@ PHLWINDOW CScrollOverview::windowAtOverviewCursorOnWorkspace(size_t workspaceIdx
      for (const bool floating : {true, false}) {
          for (auto it = images[workspaceIdx]->windows.rbegin(); it != images[workspaceIdx]->windows.rend(); ++it) {
              const auto WINDOW = getOverviewWindowToShow(it->lock());
@@ -5434,7 +6481,7 @@ index 5c9a055..d103eca 100644
                  continue;
  
              const auto box    = getOverviewWindowBox(WINDOW, MONITOR, scale->value(), viewOffset->value(), WORKSPACE_OFFSET, layout);
-@@ -3288,7 +3723,7 @@ CDropIndicator::SDropAnchor CScrollOverview::dropAnchorAtOverviewCursorOnWorkspa
+@@ -3288,7 +3776,7 @@ CDropIndicator::SDropAnchor CScrollOverview::dropAnchorAtOverviewCursorOnWorkspa
      float bestDistanceSq = std::numeric_limits<float>::max();
      for (auto it = IMAGE->windows.rbegin(); it != IMAGE->windows.rend(); ++it) {
          const auto WINDOW = getOverviewWindowToShow(it->lock());
@@ -5443,7 +6490,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          const auto [BOX, LOGICALBOX] = boxesForWindow(WINDOW);
-@@ -3319,7 +3754,7 @@ CDropIndicator::SDropAnchor CScrollOverview::dropAnchorAtOverviewCursorOnWorkspa
+@@ -3319,7 +3807,7 @@ CDropIndicator::SDropAnchor CScrollOverview::dropAnchorAtOverviewCursorOnWorkspa
  
      for (const auto& windowRef : IMAGE->windows) {
          const auto WINDOW = getOverviewWindowToShow(windowRef.lock());
@@ -5452,7 +6499,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          const auto [BOX, LOGICALBOX] = boxesForWindow(WINDOW);
-@@ -3339,7 +3774,7 @@ CDropIndicator::SDropAnchor CScrollOverview::dropAnchorAtOverviewCursorOnWorkspa
+@@ -3339,7 +3827,7 @@ CDropIndicator::SDropAnchor CScrollOverview::dropAnchorAtOverviewCursorOnWorkspa
  
      for (const auto& windowRef : IMAGE->windows) {
          const auto WINDOW = getOverviewWindowToShow(windowRef.lock());
@@ -5461,7 +6508,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          const auto [BOX, LOGICALBOX] = boxesForWindow(WINDOW);
-@@ -3403,7 +3838,7 @@ PHLWORKSPACE CScrollOverview::workspaceAtOverviewDropPoint(const Vector2D& point
+@@ -3403,7 +3891,7 @@ PHLWORKSPACE CScrollOverview::workspaceAtOverviewDropPoint(const Vector2D& point
          for (const bool floating : {true, false}) {
              for (auto it = wimg->windows.rbegin(); it != wimg->windows.rend(); ++it) {
                  const auto WINDOW = getOverviewWindowToShow(it->lock());
@@ -5470,7 +6517,7 @@ index 5c9a055..d103eca 100644
                      continue;
  
                  const auto WINDOWBOX = getOverviewDragWindowBox(WINDOW, MONITOR, scale->value(), viewOffset->value(), WORKSPACEOFFSET, layout);
-@@ -3599,7 +4034,7 @@ struct SX11Sync {
+@@ -3599,7 +4087,7 @@ struct SX11Sync {
  static std::unordered_map<const Desktop::View::CWindow*, SX11Sync> g_x11Sync;
  
  static bool canvasManagesX11(const PHLWINDOW& window) {
@@ -5479,7 +6526,7 @@ index 5c9a055..d103eca 100644
  }
  
  static SX11Sync* x11Sync(const PHLWINDOW& window, bool create) {
-@@ -3697,7 +4132,7 @@ void CScrollOverview::canvasClaimX11Window(const PHLWINDOW& window) {
+@@ -3697,7 +4185,7 @@ void CScrollOverview::canvasClaimX11Window(const PHLWINDOW& window) {
  CBox canvasX11Configure(void* surface, const CBox& box) {
      PHLWINDOW window;
      for (const auto& w : Desktop::windowState()->windows()) {
@@ -5488,7 +6535,7 @@ index 5c9a055..d103eca 100644
              window = w;
              break;
          }
-@@ -3741,7 +4176,7 @@ CBox canvasX11Request(void* windowPtr, CBox box) {
+@@ -3741,7 +4229,7 @@ CBox canvasX11Request(void* windowPtr, CBox box) {
      // A game going borderless fullscreen first asks to cover its monitor
      // exactly: that is the screen it means (see canvasScreenOf).
      const auto SYNCED = IT->second.window.lock();
@@ -5497,7 +6544,7 @@ index 5c9a055..d103eca 100644
      IT->second.covers.reset();
      for (const auto& monitor : State::monitorState()->monitors()) {
          const auto MONITORBOX = monitor ? monitor->logicalBox() : CBox{};
-@@ -3834,7 +4269,7 @@ static PHLMONITOR monitorAt(const Vector2D& point) {
+@@ -3834,7 +4322,7 @@ static PHLMONITOR monitorAt(const Vector2D& point) {
  // cover, else the one it was told it is on; otherwise the canvas under the pointer if it shows the
  // window, else the one showing most of it.
  static PHLMONITOR canvasScreenOf(const PHLWINDOW& window) {
@@ -5506,7 +6553,7 @@ index 5c9a055..d103eca 100644
          if (const auto* SYNC = x11Sync(window, false); SYNC && SYNC->valid) {
              if (const auto COVERS = SYNC->covers.lock(); COVERS && canvasOf(scrollOverviewForMonitor(COVERS)))
                  return COVERS;
-@@ -3971,7 +4406,7 @@ static void canvasPlaceAfterFullscreen(const SCanvasFullscreen& entry, CScrollOv
+@@ -3971,7 +4459,7 @@ static void canvasPlaceAfterFullscreen(const SCanvasFullscreen& entry, CScrollOv
      // Back from fullscreen: an X11 app gets what it asked for meanwhile, on
      // the screen as the canvas shows it.
      if (entry.request) {
@@ -5515,7 +6562,7 @@ index 5c9a055..d103eca 100644
          if (const auto WORLD = canvas->canvasScreenToWorld(SCREEN)) {
              TARGET->rememberFloatingSize(SCREEN.size());
              TARGET->setPositionGlobal(CBox{WORLD->pos(), SCREEN.size()});
-@@ -4218,13 +4653,13 @@ std::string canvasStateJson() {
+@@ -4218,13 +4706,13 @@ std::string canvasStateJson() {
      for (const auto& entry : g_canvasFullscreen) {
          const auto WINDOW  = entry.window.lock();
          const auto MONITOR = entry.monitor.lock();
@@ -5531,7 +6578,7 @@ index 5c9a055..d103eca 100644
  }
  
  // ---- Fill the screen (Super+T on the canvas) ---------------------------------------
-@@ -4244,7 +4679,7 @@ static std::string canvasFillJson() {
+@@ -4244,7 +4732,7 @@ static std::string canvasFillJson() {
      std::string out;
      for (const auto& [_, entry] : g_canvasFill) {
          if (const auto WINDOW = entry.window.lock())
@@ -5540,7 +6587,7 @@ index 5c9a055..d103eca 100644
      }
      return out;
  }
-@@ -4261,10 +4696,10 @@ bool canvasTogglePin(PHLWINDOW window) {
+@@ -4261,10 +4749,10 @@ bool canvasTogglePin(PHLWINDOW window) {
  
      window            = getOverviewWindowToShow(window);
      const auto TARGET = validMapped(window) ? window->layoutTarget() : nullptr;
@@ -5553,7 +6600,7 @@ index 5c9a055..d103eca 100644
          const auto BOX     = CBox{window->m_realPosition->goal(), window->m_realSize->goal()};
          auto*      canvas  = canvasOf(scrollOverviewForMonitor(monitorAt(BOX.middle())));
          (void)Config::Actions::pinWindow(Config::Actions::TOGGLE_ACTION_DISABLE, window);
-@@ -4309,7 +4744,7 @@ static CBox canvasFillArea(const PHLMONITOR& monitor, const PHLWINDOW& window) {
+@@ -4309,7 +4797,7 @@ static CBox canvasFillArea(const PHLMONITOR& monitor, const PHLWINDOW& window) {
          box.width -= GAPS->m_left + GAPS->m_right;
          box.height -= GAPS->m_top + GAPS->m_bottom;
      }
@@ -5562,7 +6609,7 @@ index 5c9a055..d103eca 100644
      return CBox{box.x + BORDER, box.y + BORDER, box.width - 2 * BORDER, box.height - 2 * BORDER};
  }
  
-@@ -4322,7 +4757,7 @@ bool canvasToggleFill(PHLWINDOW window) {
+@@ -4322,7 +4810,7 @@ bool canvasToggleFill(PHLWINDOW window) {
  
      window            = getOverviewWindowToShow(window);
      const auto TARGET = window ? window->layoutTarget() : nullptr;
@@ -5571,7 +6618,7 @@ index 5c9a055..d103eca 100644
          return true;
  
      const auto MONITOR = canvasScreenOf(window);
-@@ -4459,13 +4894,13 @@ PHLWINDOW CScrollOverview::canvasDesktopWindowAtPoint(const Vector2D& point, CBo
+@@ -4459,13 +4947,13 @@ PHLWINDOW CScrollOverview::canvasDesktopWindowAtPoint(const Vector2D& point, CBo
      // the popup surface from the window-relative point.
      for (auto it = WINDOWS.rbegin(); it != WINDOWS.rend(); ++it) {
          const auto WINDOW = getOverviewWindowToShow(*it);
@@ -5587,7 +6634,7 @@ index 5c9a055..d103eca 100644
              continue;
          if (renderedBox)
              *renderedBox = BOX;
-@@ -4477,7 +4912,7 @@ PHLWINDOW CScrollOverview::canvasDesktopWindowAtPoint(const Vector2D& point, CBo
+@@ -4477,7 +4965,7 @@ PHLWINDOW CScrollOverview::canvasDesktopWindowAtPoint(const Vector2D& point, CBo
      std::unordered_set<const void*> visited;
      for (auto it = WINDOWS.rbegin(); it != WINDOWS.rend(); ++it) {
          const auto WINDOW = getOverviewWindowToShow(*it);
@@ -5596,7 +6643,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          const auto BOX = canvasDesktopWindowBox(WINDOW);
-@@ -4582,12 +5017,12 @@ bool CScrollOverview::manageCanvasWindow(PHLWINDOW window, bool placeNew) {
+@@ -4582,12 +5070,12 @@ bool CScrollOverview::manageCanvasWindow(PHLWINDOW window, bool placeNew) {
  
      window = getOverviewWindowToShow(window);
      auto TARGET = window ? window->layoutTarget() : nullptr;
@@ -5613,7 +6660,7 @@ index 5c9a055..d103eca 100644
  
      if (ScrollOverview::Config::getCanvasAutoFloat() && !SpatialOverview::Experiments::on(ECanvasExperiment::Areas) && !TARGET->floating()) {
          const auto RESULT = setCanvasFloating(window, true);
-@@ -4601,7 +5036,7 @@ bool CScrollOverview::manageCanvasWindow(PHLWINDOW window, bool placeNew) {
+@@ -4601,7 +5089,7 @@ bool CScrollOverview::manageCanvasWindow(PHLWINDOW window, bool placeNew) {
      if (!g_canvasManagedTargets.emplace(TARGET.get()).second)
          return true;
  
@@ -5622,7 +6669,7 @@ index 5c9a055..d103eca 100644
          TARGET->rememberFloatingSize(saved->second.size());
          TARGET->setPositionGlobal(saved->second);
          TARGET->warpPositionSize();
-@@ -4673,6 +5108,9 @@ bool CScrollOverview::manageCanvasWindow(PHLWINDOW window, bool placeNew) {
+@@ -4673,6 +5161,9 @@ bool CScrollOverview::manageCanvasWindow(PHLWINDOW window, bool placeNew) {
  }
  
  bool CScrollOverview::arrangeCanvasWindows() {
@@ -5632,7 +6679,7 @@ index 5c9a055..d103eca 100644
      checkpointCanvas();
      canvasPlacementFailure.clear();
      const auto MONITOR = pMonitor.lock();
-@@ -4698,7 +5136,7 @@ bool CScrollOverview::arrangeCanvasWindows() {
+@@ -4698,7 +5189,7 @@ bool CScrollOverview::arrangeCanvasWindows() {
  
      for (const auto& windowRef : windows) {
          auto WINDOW = getOverviewWindowToShow(windowRef);
@@ -5641,7 +6688,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          manageCanvasWindow(WINDOW, false);
-@@ -4962,7 +5400,7 @@ void CScrollOverview::forwardCanvasPointerMotion(uint32_t timeMs) {
+@@ -4962,7 +5453,7 @@ void CScrollOverview::forwardCanvasPointerMotion(uint32_t timeMs) {
  
      // The X server has to agree about where this window is on the monitor
      // the pointer is using it on.
@@ -5650,7 +6697,7 @@ index 5c9a055..d103eca 100644
          canvasClaimX11Window(WINDOW);
  
      if (WINDOW && WINDOW->wlSurface() && WINDOW->wlSurface()->resource()) {
-@@ -4970,9 +5408,9 @@ void CScrollOverview::forwardCanvasPointerMotion(uint32_t timeMs) {
+@@ -4970,9 +5461,9 @@ void CScrollOverview::forwardCanvasPointerMotion(uint32_t timeMs) {
          // windowSurfaceAt is Wayland-only and aborts for XWayland windows.
          // X11 clients expose one surface; convert the canvas-local position to
          // its native coordinates, including Hyprland's force-zero scaling.
@@ -5662,7 +6709,7 @@ index 5c9a055..d103eca 100644
          } else if (canvasForwardedPointerButtons.empty())
              SURFACE = Desktop::viewState()->hitTest().windowSurfaceAt(WORLDPOINT, WINDOW, SURFACELOCAL);
          else if (SURFACE)
-@@ -5093,13 +5531,20 @@ bool CScrollOverview::forwardCanvasPointerAxis(const IPointer::SAxisEvent& event
+@@ -5093,13 +5584,20 @@ bool CScrollOverview::forwardCanvasPointerAxis(const IPointer::SAxisEvent& event
  }
  
  Vector2D CScrollOverview::canvasCellForWorkspaceIndex(size_t workspaceIdx) const {
@@ -5685,7 +6732,7 @@ index 5c9a055..d103eca 100644
      return Vector2D{sc<float>(workspaceIdx % sc<size_t>(COLUMNS)), sc<float>(workspaceIdx / sc<size_t>(COLUMNS))};
  }
  
-@@ -5205,10 +5650,10 @@ const std::string& CScrollOverview::canvasPlacementError() const {
+@@ -5205,10 +5703,10 @@ const std::string& CScrollOverview::canvasPlacementError() const {
  }
  
  static void syncWorkspaceGeometry(const PHLWORKSPACE& workspace) {
@@ -5698,7 +6745,7 @@ index 5c9a055..d103eca 100644
          const auto TARGET = targetRef.lock();
          if (TARGET)
              TARGET->warpPositionSize();
-@@ -5251,11 +5696,7 @@ void CScrollOverview::selectHoveredWorkspace() {
+@@ -5251,11 +5749,7 @@ void CScrollOverview::selectHoveredWorkspace() {
      closeOnWindow.reset();
      viewportCurrentWorkspace = workspaceIdx;
  
@@ -5711,7 +6758,7 @@ index 5c9a055..d103eca 100644
  
      damage();
  }
-@@ -5286,7 +5727,7 @@ Vector2D CScrollOverview::overviewPointToGlobal(size_t workspaceIdx, const Vecto
+@@ -5286,7 +5780,7 @@ Vector2D CScrollOverview::overviewPointToGlobal(size_t workspaceIdx, const Vecto
      if (!MONITOR)
          return pointLocal;
  
@@ -5720,7 +6767,7 @@ index 5c9a055..d103eca 100644
      const auto  SAFE_MON_SCALE   = std::max(MONITOR->m_scale, 0.01F);
      const auto  VIEWPORT_CENTER  = CBox{{}, MONITOR->m_size * MONITOR->m_scale}.middle();
      const auto  VIEWPORT_CENTER_LOGICAL = CBox{{}, MONITOR->m_size}.middle();
-@@ -5383,7 +5824,7 @@ void CScrollOverview::refreshDragOriginalOverviewBoxes() {
+@@ -5383,7 +5877,7 @@ void CScrollOverview::refreshDragOriginalOverviewBoxes() {
  CBox CScrollOverview::resizedWindowBox() const {
      const auto WINDOW  = getOverviewWindowToShow(resizeActiveWindow.lock());
      const auto MONITOR = pMonitor.lock();
@@ -5729,7 +6776,7 @@ index 5c9a055..d103eca 100644
          return {};
  
      const float SCALEFACTOR = std::max(scale->value(), 0.01F) * std::max(MONITOR->m_scale, 0.01F);
-@@ -5406,7 +5847,7 @@ CBox CScrollOverview::resizedWindowBox() const {
+@@ -5406,7 +5900,7 @@ CBox CScrollOverview::resizedWindowBox() const {
  
      const auto WORKSPACEOFFSET = workspaceOverviewOffset(resizeWorkspaceIdx, activeWorkspaceIndex(), getWorkspaceRenderedPitch(MONITOR, scale->value(), layout));
      const auto WORKSPACEBOX = getOverviewWorkspaceBox(MONITOR, scale->value(), viewOffset->value(), WORKSPACEOFFSET, layout);
@@ -5738,7 +6785,7 @@ index 5c9a055..d103eca 100644
  
      if (ScrollOverview::Config::getCanvasEnabled() && ScrollOverview::Config::getCanvasAllowWindowOverflow())
          return box;
-@@ -5470,6 +5911,11 @@ bool canvasTakeClientWindowGesture(const PHLWINDOW& window, std::optional<Layout
+@@ -5470,6 +5964,11 @@ bool canvasTakeClientWindowGesture(const PHLWINDOW& window, std::optional<Layout
  }
  
  void CScrollOverview::beginWindowDrag(PHLWINDOW window) {
@@ -5750,7 +6797,7 @@ index 5c9a055..d103eca 100644
      checkpointCanvas();
      const auto WINDOW = getOverviewWindowToShow(window);
      if (!shouldShowOverviewWindow(WINDOW) || !WINDOW->layoutTarget())
-@@ -5504,7 +5950,7 @@ void CScrollOverview::beginWindowDrag(PHLWINDOW window) {
+@@ -5504,7 +6003,7 @@ void CScrollOverview::beginWindowDrag(PHLWINDOW window) {
      dragOriginalTapeTranslation  = Vector2D{};
      dragOriginalWorkspace         = WINDOW->m_workspace;
      dragOriginalBox               = TARGET->position();
@@ -5759,7 +6806,7 @@ index 5c9a055..d103eca 100644
      dragOriginalOverviewBox       = CBox{};
      dragOriginalOverviewHitbox    = CBox{};
      dragActiveWindow              = WINDOW;
-@@ -5556,6 +6002,11 @@ void CScrollOverview::beginWindowResize() {
+@@ -5556,6 +6055,11 @@ void CScrollOverview::beginWindowResize() {
  }
  
  void CScrollOverview::updateWindowDrag() {
@@ -5771,7 +6818,7 @@ index 5c9a055..d103eca 100644
      if (!dragActiveWindow)
          return;
  
-@@ -5578,7 +6029,7 @@ void CScrollOverview::updateWindowResize() {
+@@ -5578,7 +6082,7 @@ void CScrollOverview::updateWindowResize() {
  
      TARGET->damageEntire();
  
@@ -5780,7 +6827,7 @@ index 5c9a055..d103eca 100644
          const auto RESIZEDBOX  = resizedWindowBox();
          const auto SCALEFACTOR = std::max(scale->value(), 0.01F) * std::max(MONITOR->m_scale, 0.01F);
          const auto GLOBALBOX   = CBox{overviewPointToGlobal(resizeWorkspaceIdx, RESIZEDBOX.pos()), RESIZEDBOX.size() * (1.F / SCALEFACTOR)};
-@@ -5736,7 +6187,7 @@ void CScrollOverview::updateViewportWorkspaceFromCanvasCenter() {
+@@ -5736,7 +6240,7 @@ void CScrollOverview::updateViewportWorkspaceFromCanvasCenter() {
  
      const auto WORKSPACE = images[targetIdx]->pWorkspace;
      if (WORKSPACE) {
@@ -5789,7 +6836,7 @@ index 5c9a055..d103eca 100644
              const auto WINDOW = getOverviewWindowToShow(IT->second.lock());
              if (shouldShowOverviewWindow(WINDOW) && WINDOW->m_workspace == WORKSPACE)
                  closeOnWindow = WINDOW;
-@@ -5746,12 +6197,16 @@ void CScrollOverview::updateViewportWorkspaceFromCanvasCenter() {
+@@ -5746,12 +6250,16 @@ void CScrollOverview::updateViewportWorkspaceFromCanvasCenter() {
      if (!closeOnWindow)
          closeOnWindow = windowClosestToWorkspaceCenter(targetIdx);
  
@@ -5807,7 +6854,7 @@ index 5c9a055..d103eca 100644
          layout != ScrollOverview::Config::ELayout::GRID ||
          !MONITOR || workspaceIdx >= images.size() || !images[workspaceIdx] || !images[workspaceIdx]->pWorkspace)
          return false;
-@@ -5764,7 +6219,7 @@ bool CScrollOverview::commitCanvasViewport(size_t workspaceIdx) {
+@@ -5764,7 +6272,7 @@ bool CScrollOverview::commitCanvasViewport(size_t workspaceIdx) {
      std::unordered_set<const void*> movedTargets;
      for (const auto& windowRef : Desktop::windowState()->windows()) {
          const auto WINDOW = windowRef;
@@ -5816,7 +6863,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          const auto TARGET = WINDOW->layoutTarget();
-@@ -5804,7 +6259,7 @@ void CScrollOverview::focusMostVisibleScrollingWindow(const PHLWORKSPACE& worksp
+@@ -5804,7 +6312,7 @@ void CScrollOverview::focusMostVisibleScrollingWindow(const PHLWORKSPACE& worksp
          WORKSPACEBOX.translate(MONITOR->m_position);
  
      const auto preferredWindow = getOverviewWindowToShow(scrollingPanInitialWindow.lock());
@@ -5825,7 +6872,7 @@ index 5c9a055..d103eca 100644
          const auto WINDOWBOX   = preferredWindow->layoutTarget()->position();
          const auto AREA        = overviewBoxArea(WINDOWBOX);
          const auto VISIBLEAREA = overviewBoxIntersectionArea(WINDOWBOX, WORKSPACEBOX);
-@@ -5818,7 +6273,7 @@ void CScrollOverview::focusMostVisibleScrollingWindow(const PHLWORKSPACE& worksp
+@@ -5818,7 +6326,7 @@ void CScrollOverview::focusMostVisibleScrollingWindow(const PHLWORKSPACE& worksp
  
      for (const auto& windowRef : Desktop::windowState()->windows()) {
          const auto WINDOW = getOverviewWindowToShow(windowRef);
@@ -5834,7 +6881,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          const auto WINDOWBOX = WINDOW->layoutTarget()->position();
-@@ -5867,7 +6322,7 @@ bool CScrollOverview::moveScrollingColumnSelection(bool next) {
+@@ -5867,7 +6375,7 @@ bool CScrollOverview::moveScrollingColumnSelection(bool next) {
      if (!ALGO || !ALGO->m_scrollingData || ALGO->m_scrollingData->columns.empty())
          return false;
  
@@ -5843,7 +6890,7 @@ index 5c9a055..d103eca 100644
          syncSelectionToViewport();
  
      const auto CURRENT = getOverviewWindowToShow(closeOnWindow.lock());
-@@ -5886,7 +6341,7 @@ bool CScrollOverview::moveScrollingColumnSelection(bool next) {
+@@ -5886,7 +6394,7 @@ bool CScrollOverview::moveScrollingColumnSelection(bool next) {
  
              for (const auto& windowRef : WORKSPACEIMAGE->windows) {
                  const auto WINDOW = getOverviewWindowToShow(windowRef.lock());
@@ -5852,7 +6899,7 @@ index 5c9a055..d103eca 100644
                      return WINDOW;
              }
          }
-@@ -5949,7 +6404,7 @@ bool CScrollOverview::moveScrollingStackSelection(bool next) {
+@@ -5949,7 +6457,7 @@ bool CScrollOverview::moveScrollingStackSelection(bool next) {
      if (!ALGO || !ALGO->m_scrollingData || ALGO->m_scrollingData->columns.empty())
          return false;
  
@@ -5861,7 +6908,7 @@ index 5c9a055..d103eca 100644
          syncSelectionToViewport();
  
      const auto CURRENT = getOverviewWindowToShow(closeOnWindow.lock());
-@@ -5972,7 +6427,7 @@ bool CScrollOverview::moveScrollingStackSelection(bool next) {
+@@ -5972,7 +6480,7 @@ bool CScrollOverview::moveScrollingStackSelection(bool next) {
  
      for (const auto& windowRef : WORKSPACEIMAGE->windows) {
          const auto WINDOW = getOverviewWindowToShow(windowRef.lock());
@@ -5870,7 +6917,7 @@ index 5c9a055..d103eca 100644
              closeOnWindow = WINDOW;
              rememberSelection(WINDOW);
              syncFocusedSelection();
-@@ -5985,6 +6440,11 @@ bool CScrollOverview::moveScrollingStackSelection(bool next) {
+@@ -5985,6 +6493,11 @@ bool CScrollOverview::moveScrollingStackSelection(bool next) {
  }
  
  void CScrollOverview::endWindowDrag() {
@@ -5882,7 +6929,7 @@ index 5c9a055..d103eca 100644
      const auto WINDOW = getOverviewWindowToShow(dragActiveWindow.lock());
      const auto TARGET = WINDOW ? WINDOW->layoutTarget() : nullptr;
      const auto SPACE  = TARGET ? TARGET->space() : nullptr;
-@@ -6001,7 +6461,8 @@ void CScrollOverview::endWindowDrag() {
+@@ -6001,7 +6514,8 @@ void CScrollOverview::endWindowDrag() {
      size_t              dropWorkspaceIdx  = 0;
      auto                DROPWORKSPACE     = dropOverview ? dropOverview->workspaceAtOverviewDropPoint(DROPPOINTLOCAL, &dropWorkspaceIdx, WINDOW) : PHLWORKSPACE{};
      const bool          CANVASDESKTOPDROP = dropOverview && dropOverview->isCanvasDesktop() && valid(dragOriginalWorkspace.lock());
@@ -5892,7 +6939,7 @@ index 5c9a055..d103eca 100644
      // Empty canvas territory is a world coordinate, not an implicit workspace.
      // Keep the window in its source workspace and let the free-floating branch
      // below commit its snapped global geometry at the pointer position.
-@@ -6031,7 +6492,7 @@ void CScrollOverview::endWindowDrag() {
+@@ -6031,7 +6545,7 @@ void CScrollOverview::endWindowDrag() {
      }
  
      const auto SOURCEFULLSCREENWINDOW = ORIGINALWORKSPACE ? getOverviewWindowToShow(Fullscreen::controller()->getFullscreenWindow(ORIGINALWORKSPACE)) : PHLWINDOW{};
@@ -5901,7 +6948,7 @@ index 5c9a055..d103eca 100644
          SOURCEFULLSCREENWINDOW != WINDOW && SOURCEFULLSCREENWINDOW->m_workspace == ORIGINALWORKSPACE && Fullscreen::controller()->isFullscreen(SOURCEFULLSCREENWINDOW);
  
      const bool DROPSIDEHORIZONTAL = dropOverview->layout != ScrollOverview::Config::ELayout::HORIZONTAL || DROPSCROLLINGPRIMARYHORIZONTAL;
-@@ -6135,20 +6596,30 @@ void CScrollOverview::endWindowDrag() {
+@@ -6135,20 +6649,30 @@ void CScrollOverview::endWindowDrag() {
          RESTOREACTIVEWORKSPACE();
          if (TARGET) {
              const auto GLOBALSIZE = DRAGBOX.size() * (1.F / (std::max(dropOverview->scale->value(), 0.01F) * std::max(DROPMONITOR ? DROPMONITOR->m_scale : 1.F, 0.01F)));
@@ -5936,7 +6983,7 @@ index 5c9a055..d103eca 100644
      } else if (TARGET && (!dragStartedTiled || EMPTYCANVASDROP)) {
          const auto workspaceIdx = dragWorkspaceIndex(WINDOW);
  
-@@ -6158,8 +6629,9 @@ void CScrollOverview::endWindowDrag() {
+@@ -6158,8 +6682,9 @@ void CScrollOverview::endWindowDrag() {
          auto       GLOBALBOX  = CBox{GLOBALPOS, GLOBALSIZE};
          const auto WORKSPACE  = workspaceIdx < images.size() && images[workspaceIdx] ? images[workspaceIdx]->pWorkspace : WINDOW->m_workspace;
  
@@ -5948,7 +6995,7 @@ index 5c9a055..d103eca 100644
          else
              GLOBALBOX = snapCanvasWindowBox(GLOBALBOX, MONITOR);
  
-@@ -6167,6 +6639,7 @@ void CScrollOverview::endWindowDrag() {
+@@ -6167,6 +6692,7 @@ void CScrollOverview::endWindowDrag() {
          TARGET->setPositionGlobal(GLOBALBOX);
          TARGET->warpPositionSize();
          TARGET->damageEntire();
@@ -5956,7 +7003,7 @@ index 5c9a055..d103eca 100644
      }
  
      if (RESTORESOURCEFULLSCREENFOCUS) {
-@@ -6207,7 +6680,7 @@ void CScrollOverview::endWindowResize() {
+@@ -6207,7 +6733,7 @@ void CScrollOverview::endWindowResize() {
      const auto TARGET  = WINDOW ? WINDOW->layoutTarget() : nullptr;
      const auto MONITOR = pMonitor.lock();
  
@@ -5965,7 +7012,7 @@ index 5c9a055..d103eca 100644
          const auto RESIZEDBOX  = resizedWindowBox();
          const auto SCALEFACTOR = std::max(scale->value(), 0.01F) * std::max(MONITOR ? MONITOR->m_scale : 1.F, 0.01F);
          auto       GLOBALBOX   = CBox{overviewPointToGlobal(resizeWorkspaceIdx, RESIZEDBOX.pos()), RESIZEDBOX.size() * (1.F / SCALEFACTOR)};
-@@ -6217,6 +6690,7 @@ void CScrollOverview::endWindowResize() {
+@@ -6217,6 +6743,7 @@ void CScrollOverview::endWindowResize() {
          TARGET->setPositionGlobal(GLOBALBOX);
          TARGET->warpPositionSize();
          TARGET->damageEntire();
@@ -5973,7 +7020,7 @@ index 5c9a055..d103eca 100644
      }
  
      resizePointerDown = false;
-@@ -6254,7 +6728,7 @@ void CScrollOverview::moveViewportWorkspaceTo(size_t targetIndex) {
+@@ -6254,7 +6781,7 @@ void CScrollOverview::moveViewportWorkspaceTo(size_t targetIndex) {
  
      closeOnWindow.reset();
  
@@ -5982,7 +7029,7 @@ index 5c9a055..d103eca 100644
          const auto rememberedWindow = getOverviewWindowToShow(it->second.lock());
          if (rememberedWindow && rememberedWindow->m_workspace == TARGETWORKSPACEIMAGE->pWorkspace && shouldShowOverviewWindow(rememberedWindow))
              closeOnWindow = rememberedWindow;
-@@ -6263,9 +6737,10 @@ void CScrollOverview::moveViewportWorkspaceTo(size_t targetIndex) {
+@@ -6263,9 +6790,10 @@ void CScrollOverview::moveViewportWorkspaceTo(size_t targetIndex) {
      if (!closeOnWindow)
          closeOnWindow = windowClosestToWorkspaceCenter(viewportCurrentWorkspace);
  
@@ -5995,7 +7042,7 @@ index 5c9a055..d103eca 100644
      damage();
  }
  
-@@ -6436,7 +6911,7 @@ void CScrollOverview::syncSelectionToViewport() {
+@@ -6436,7 +6964,7 @@ void CScrollOverview::syncSelectionToViewport() {
          }
      }
  
@@ -6004,7 +7051,7 @@ index 5c9a055..d103eca 100644
          const auto rememberedWindow = getOverviewWindowToShow(it->second.lock());
          if (rememberedWindow && rememberedWindow->m_workspace == WSPACE->pWorkspace && shouldShowOverviewWindow(rememberedWindow)) {
              for (const auto& windowRef : WSPACE->windows) {
-@@ -6500,7 +6975,7 @@ void CScrollOverview::syncFocusedSelection() {
+@@ -6500,7 +7028,7 @@ void CScrollOverview::syncFocusedSelection() {
      ensureCanvasKeyboardFocus(window);
  
      if (window->m_workspace != PREVIOUSWORKSPACE && focusSyncedFromWorkspaceID == WORKSPACE_INVALID)
@@ -6013,7 +7060,7 @@ index 5c9a055..d103eca 100644
  }
  
  size_t CScrollOverview::dragWorkspaceIndex(PHLWINDOW window) const {
-@@ -6518,76 +6993,299 @@ size_t CScrollOverview::dragWorkspaceIndex(PHLWINDOW window) const {
+@@ -6518,69 +7046,292 @@ size_t CScrollOverview::dragWorkspaceIndex(PHLWINDOW window) const {
      return images.size();
  }
  
@@ -6118,13 +7165,6 @@ index 5c9a055..d103eca 100644
 -        // across the arrow overlap) wins over one that is not, unless, going
 -        // up or down, that one is wholly nearer; otherwise the nearer, with
 -        // an offset sideways counting less than distance along the arrow.
--        const auto better = [&](const SCandidate& a, const SCandidate& b) {
--            if (a.inLine != b.inLine) {
--                const auto& IN = a.inLine ? a : b;
--                const auto& OUT = a.inLine ? b : a;
--                const bool  INWINS = !OUT.beyond || HORIZONTAL || IN.gap < OUT.reach;
--                return a.inLine ? INWINS : !INWINS;
--            }
 +    targetWorkspace->m_renderOffset->setValueAndWarp(Vector2D{0, 0});
 +    targetWorkspace->m_alpha->setValueAndWarp(1.0F);
 +    targetWorkspace->setVisible(true);
@@ -6366,17 +7406,10 @@ index 5c9a055..d103eca 100644
 +        // across the arrow overlap) wins over one that is not, unless, going
 +        // up or down, that one is wholly nearer; otherwise the nearer, with
 +        // an offset sideways counting less than distance along the arrow.
-+        const auto better = [&](const SCandidate& a, const SCandidate& b) {
-+            if (a.inLine != b.inLine) {
-+                const auto& IN = a.inLine ? a : b;
-+                const auto& OUT = a.inLine ? b : a;
-+                const bool  INWINS = !OUT.beyond || HORIZONTAL || IN.gap < OUT.reach;
-+                return a.inLine ? INWINS : !INWINS;
-+            }
-             return a.weighted < b.weighted;
-         };
- 
-@@ -6596,7 +7294,7 @@ bool CScrollOverview::moveSelection(const std::string& direction) {
+         const auto better = [&](const SCandidate& a, const SCandidate& b) {
+             if (a.inLine != b.inLine) {
+                 const auto& IN = a.inLine ? a : b;
+@@ -6596,7 +7347,7 @@ bool CScrollOverview::moveSelection(const std::string& direction) {
              // A window's Hyprland monitor is only its surface owner in desktop
              // canvas mode. It must not partition the shared spatial world or
              // an adjacent window can become unreachable from this camera.
@@ -6385,7 +7418,7 @@ index 5c9a055..d103eca 100644
                  continue;
              // While searching, arrows move between the windows that match.
              if (canvasNavigationActive && !SpatialOverview::Navigator::isMatch(WINDOW))
-@@ -6663,15 +7361,200 @@ bool CScrollOverview::moveSelection(const std::string& direction) {
+@@ -6663,15 +7414,200 @@ bool CScrollOverview::moveSelection(const std::string& direction) {
          return true;
      }
  
@@ -6588,7 +7621,7 @@ index 5c9a055..d103eca 100644
              shouldMoveWorkspace = true;
      }
  
-@@ -6709,7 +7592,7 @@ bool CScrollOverview::moveSelection(const std::string& direction) {
+@@ -6709,7 +7645,7 @@ bool CScrollOverview::moveSelection(const std::string& direction) {
  
      for (const auto& windowRef : shouldMoveWorkspace ? std::vector<PHLWINDOWREF>{} : WORKSPACEIMAGE->windows) {
          const auto WINDOW = getOverviewWindowToShow(windowRef.lock());
@@ -6597,7 +7630,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          if (WINDOW->m_workspace != WORKSPACEIMAGE->pWorkspace || WINDOW->m_monitor != pMonitor)
-@@ -6810,6 +7693,8 @@ bool CScrollOverview::moveSelection(const std::string& direction) {
+@@ -6810,6 +7746,8 @@ bool CScrollOverview::moveSelection(const std::string& direction) {
      closeOnWindow = bestCandidate;
      rememberSelection(bestCandidate);
      syncFocusedSelection();
@@ -6606,7 +7639,7 @@ index 5c9a055..d103eca 100644
      damage();
  
      return true;
-@@ -6840,11 +7725,11 @@ void CScrollOverview::forceWindowSurfaceVisibility(PHLWINDOW window) {
+@@ -6840,11 +7778,11 @@ void CScrollOverview::forceWindowSurfaceVisibility(PHLWINDOW window) {
  
      window->wlSurface()->resource()->breadthfirst([this](SP<CWLSurfaceResource> surface, const Vector2D&, void*) { forceSurfaceVisibility(surface); }, nullptr);
  
@@ -6621,7 +7654,7 @@ index 5c9a055..d103eca 100644
              return;
  
          popup->wlSurface()->resource()->breadthfirst([this](SP<CWLSurfaceResource> surface, const Vector2D&, void*) { forceSurfaceVisibility(surface); }, nullptr);
-@@ -6859,18 +7744,18 @@ void CScrollOverview::forceWindowVisible(PHLWINDOW window) {
+@@ -6859,18 +7797,18 @@ void CScrollOverview::forceWindowVisible(PHLWINDOW window) {
  
      for (auto& entry : forcedWindowVisibility) {
          if (entry.window == window) {
@@ -6645,7 +7678,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::forceLayersAboveFullscreen() {
-@@ -6891,11 +7776,12 @@ void CScrollOverview::forceLayersAboveFullscreen() {
+@@ -6891,11 +7829,12 @@ void CScrollOverview::forceLayersAboveFullscreen() {
              }
  
  			auto& lsAlpha = ls->alpha()[Desktop::View::LS_ALPHA_FADE];
@@ -6661,7 +7694,7 @@ index 5c9a055..d103eca 100644
  
              if (lsAlpha->value() != 1.F || lsAlpha->goal() != 1.F || lsAlpha->isBeingAnimated())
                  lsAlpha->setValueAndWarp(1.F);
-@@ -6929,15 +7815,15 @@ void CScrollOverview::restoreForcedWindowVisibility() {
+@@ -6929,15 +7868,15 @@ void CScrollOverview::restoreForcedWindowVisibility() {
  
          constexpr auto FULLSCREENALPHA = Desktop::View::WINDOW_ALPHA_FULLSCREEN;
          WINDOW->updateFullscreenInputState();
@@ -6682,7 +7715,7 @@ index 5c9a055..d103eca 100644
      }
  
      for (const auto& group : groupsToRefresh) {
-@@ -6955,8 +7841,14 @@ void CScrollOverview::restoreForcedLayerVisibility() {
+@@ -6955,8 +7894,14 @@ void CScrollOverview::restoreForcedLayerVisibility() {
  
  		auto& entryLsAlpha = entry.layer->alpha()[Desktop::View::LS_ALPHA_FADE];
          const auto MONITOR = entry.layer->m_monitor.lock();
@@ -6698,7 +7731,7 @@ index 5c9a055..d103eca 100644
              entryLsAlpha->setValueAndWarp(entry.alpha);
              continue;
          }
-@@ -6966,10 +7858,11 @@ void CScrollOverview::restoreForcedLayerVisibility() {
+@@ -6966,10 +7911,11 @@ void CScrollOverview::restoreForcedLayerVisibility() {
          // screen has no fullscreen window. The value saved when the canvas
          // opened may predate a fullscreen window, and would keep the bar on
          // top of it.
@@ -6712,7 +7745,7 @@ index 5c9a055..d103eca 100644
          entryLsAlpha->setValueAndWarp(visible ? 1.F : 0.F);
      }
  
-@@ -6977,65 +7870,15 @@ void CScrollOverview::restoreForcedLayerVisibility() {
+@@ -6977,65 +7923,15 @@ void CScrollOverview::restoreForcedLayerVisibility() {
  }
  
  void CScrollOverview::applyWorkspaceAnimationOverrides() {
@@ -6781,7 +7814,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::forceWorkspaceWindowsDecoRecalc(const PHLWORKSPACE& workspace) {
-@@ -7133,16 +7976,16 @@ void CScrollOverview::emitFullscreenVisibilityState(PHLWINDOW window, bool hideF
+@@ -7133,16 +8029,16 @@ void CScrollOverview::emitFullscreenVisibilityState(PHLWINDOW window, bool hideF
      window = getOverviewWindowToShow(window);
  
      if (!validMapped(window) || !window->m_workspace || window->m_monitor != pMonitor) {
@@ -6802,7 +7835,7 @@ index 5c9a055..d103eca 100644
  
          return;
      }
-@@ -7153,8 +7996,8 @@ void CScrollOverview::emitFullscreenVisibilityState(PHLWINDOW window, bool hideF
+@@ -7153,8 +8049,8 @@ void CScrollOverview::emitFullscreenVisibilityState(PHLWINDOW window, bool hideF
  
      Event::bus()->m_events.window.fullscreen.emit(window);
  
@@ -6813,7 +7846,7 @@ index 5c9a055..d103eca 100644
  
      Fullscreen::controller()->setFullscreenMode(window, SAVEDMODES.internal, SAVEDMODES.client);
  }
-@@ -7182,13 +8025,13 @@ void CScrollOverview::renderWorkspaceBackground(PHLMONITOR monitor, size_t works
+@@ -7182,13 +8078,13 @@ void CScrollOverview::renderWorkspaceBackground(PHLMONITOR monitor, size_t works
          return;
  
      const auto workspace         = workspaceImage->pWorkspace;
@@ -6830,7 +7863,7 @@ index 5c9a055..d103eca 100644
          workspace->m_forceRendering = WASFORCERENDERING;
      });
  
-@@ -7217,13 +8060,13 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
+@@ -7217,13 +8113,13 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
          return;
  
      const auto workspace         = workspaceImage->pWorkspace;
@@ -6847,7 +7880,7 @@ index 5c9a055..d103eca 100644
          workspace->m_forceRendering = WASFORCERENDERING;
      });
  
-@@ -7270,7 +8113,7 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
+@@ -7270,7 +8166,7 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
              .anchor                = ANCHOR,
              .renderScale           = renderScale,
              .workspaceFullyVisible = overviewBoxFullyVisibleOnMonitor(WORKSPACEBOX, monitor),
@@ -6856,7 +7889,7 @@ index 5c9a055..d103eca 100644
              .layout                = layout,
          });
      };
-@@ -7280,11 +8123,12 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
+@@ -7280,11 +8176,12 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
          OverviewRender::flushPass(monitor);
          for (const auto& windowRef : workspaceImage->windows) {
              const auto window = getOverviewWindowToShow(windowRef.lock());
@@ -6870,7 +7903,7 @@ index 5c9a055..d103eca 100644
          renderDropIndicator();
          return;
      }
-@@ -7292,7 +8136,7 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
+@@ -7292,7 +8189,7 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
      const auto renderWindowsByState = [&](bool floating) {
          for (const auto& windowRef : workspaceImage->windows) {
              const auto window = getOverviewWindowToShow(windowRef.lock());
@@ -6879,7 +7912,7 @@ index 5c9a055..d103eca 100644
                  continue;
  
              renderOverviewWindow(window);
-@@ -7301,6 +8145,7 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
+@@ -7301,6 +8198,7 @@ void CScrollOverview::renderWorkspaceLive(PHLMONITOR monitor, size_t workspaceId
  
      renderWindowsByState(false);
      renderWindowsByState(true);
@@ -6887,7 +7920,7 @@ index 5c9a055..d103eca 100644
      renderDropIndicator();
  }
  
-@@ -7350,7 +8195,7 @@ void CScrollOverview::renderWorkspaceOutline(PHLMONITOR monitor, size_t workspac
+@@ -7350,7 +8248,7 @@ void CScrollOverview::renderWorkspaceOutline(PHLMONITOR monitor, size_t workspac
          fill.color         = fillColor;
          fill.round         = ROUNDING;
          fill.roundingPower = 2.F;
@@ -6896,7 +7929,7 @@ index 5c9a055..d103eca 100644
      }
  
      if (BORDERWIDTH <= 0 || OPACITY <= 0.F || TRANSITIONALPHA <= 0.F)
-@@ -7364,7 +8209,65 @@ void CScrollOverview::renderWorkspaceOutline(PHLMONITOR monitor, size_t workspac
+@@ -7364,7 +8262,65 @@ void CScrollOverview::renderWorkspaceOutline(PHLMONITOR monitor, size_t workspac
      border.round         = ROUNDING;
      border.outerRound    = ROUNDING;
      border.roundingPower = 2.F;
@@ -6963,7 +7996,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::renderCanvasBackgroundDim(PHLMONITOR monitor) {
-@@ -7380,7 +8283,7 @@ void CScrollOverview::renderCanvasBackgroundDim(PHLMONITOR monitor) {
+@@ -7380,7 +8336,7 @@ void CScrollOverview::renderCanvasBackgroundDim(PHLMONITOR monitor) {
      CRectPassElement::SRectData overlay;
      overlay.box   = CBox{{}, monitor->m_size * monitor->m_scale}.round();
      overlay.color = CHyprColor{0.F, 0.F, 0.F, ALPHA};
@@ -6972,7 +8005,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::renderCanvasGrid(PHLMONITOR monitor, size_t activeIdx, float workspacePitch, float renderScale) {
-@@ -7425,7 +8328,7 @@ void CScrollOverview::renderCanvasGrid(PHLMONITOR monitor, size_t activeIdx, flo
+@@ -7425,7 +8381,7 @@ void CScrollOverview::renderCanvasGrid(PHLMONITOR monitor, size_t activeIdx, flo
      OverviewRender::flushPass(monitor);
  
      const double SPAN = cell * 2.0;
@@ -6981,7 +8014,7 @@ index 5c9a055..d103eca 100644
      const auto   PREVIOUSTL = RENDERDATA.primarySurfaceUVTopLeft;
      const auto   PREVIOUSBR = RENDERDATA.primarySurfaceUVBottomRight;
      auto         restoreUV  = Hyprutils::Utils::CScopeGuard([&RENDERDATA, PREVIOUSTL, PREVIOUSBR] {
-@@ -7438,7 +8341,7 @@ void CScrollOverview::renderCanvasGrid(PHLMONITOR monitor, size_t activeIdx, flo
+@@ -7438,7 +8394,7 @@ void CScrollOverview::renderCanvasGrid(PHLMONITOR monitor, size_t activeIdx, flo
  
      const CRegion DAMAGE{CBox{{}, monitor->m_transformedSize}};
      g_pHyprRenderer->draw(
@@ -6990,7 +8023,7 @@ index 5c9a055..d103eca 100644
              .tex           = TILE,
              .box           = CBox{{}, FULLSIZE},
              .a             = OPACITY,
-@@ -7506,7 +8409,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7506,7 +8462,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
      std::unordered_set<const void*> visited;
      for (const auto& windowRef : Desktop::windowState()->windows()) {
          const auto WINDOW = getOverviewWindowToShow(windowRef);
@@ -6999,7 +8032,7 @@ index 5c9a055..d103eca 100644
              continue;
          includeWorldBox(WINDOW->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT));
      }
-@@ -7574,7 +8477,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7574,7 +8530,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
      visited.clear();
      for (const auto& windowRef : Desktop::windowState()->windows()) {
          const auto WINDOW = getOverviewWindowToShow(windowRef);
@@ -7008,7 +8041,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          if (WINDOW == FOCUSED)
-@@ -7594,12 +8497,12 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7594,12 +8550,12 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
      background.color         = CHyprColor{0.025F, 0.03F, 0.045F, ScrollOverview::Config::getCanvasMinimapOpacity() * TRANSITION};
      background.round         = sc<int>(std::round(14.F * MONITORSCALE));
      background.roundingPower = 2.F;
@@ -7023,7 +8056,7 @@ index 5c9a055..d103eca 100644
              continue;
  
          auto color = WINDOW == FOCUSED ? activeColor : inactiveColor;
-@@ -7609,7 +8512,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7609,7 +8565,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
          marker.color         = color;
          marker.round         = sc<int>(std::round(3.F * MONITORSCALE));
          marker.roundingPower = 2.F;
@@ -7032,7 +8065,7 @@ index 5c9a055..d103eca 100644
      }
  
      auto viewportColor = activeColor;
-@@ -7619,7 +8522,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7619,7 +8575,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
      viewportFill.color         = viewportColor;
      viewportFill.round         = sc<int>(std::round(5.F * MONITORSCALE));
      viewportFill.roundingPower = 2.F;
@@ -7041,7 +8074,7 @@ index 5c9a055..d103eca 100644
  
      CBorderPassElement::SBorderData viewportBorder;
      viewportBorder.box           = viewportFill.box;
-@@ -7629,7 +8532,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7629,7 +8585,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
      viewportBorder.round         = viewportFill.round;
      viewportBorder.outerRound    = viewportFill.round;
      viewportBorder.roundingPower = 2.F;
@@ -7050,7 +8083,7 @@ index 5c9a055..d103eca 100644
  
      CBorderPassElement::SBorderData panelBorder;
      panelBorder.box           = PANEL.copy().round();
-@@ -7639,7 +8542,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7639,7 +8595,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
      panelBorder.round         = background.round;
      panelBorder.outerRound    = background.round;
      panelBorder.roundingPower = 2.F;
@@ -7059,7 +8092,7 @@ index 5c9a055..d103eca 100644
  
      const auto ARRANGEBUTTON = canvasArrangeButtonBox();
      if (!ARRANGEBUTTON.empty()) {
-@@ -7648,7 +8551,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7648,7 +8604,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
          buttonBackground.color         = CHyprColor{0.025F, 0.03F, 0.045F, ScrollOverview::Config::getCanvasMinimapOpacity() * TRANSITION};
          buttonBackground.round         = sc<int>(std::round(10.F * MONITORSCALE));
          buttonBackground.roundingPower = 2.F;
@@ -7068,7 +8101,7 @@ index 5c9a055..d103eca 100644
  
          CBorderPassElement::SBorderData buttonBorder;
          buttonBorder.box           = ARRANGEBUTTON;
-@@ -7658,7 +8561,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7658,7 +8614,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
          buttonBorder.round         = buttonBackground.round;
          buttonBorder.outerRound    = buttonBackground.round;
          buttonBorder.roundingPower = 2.F;
@@ -7077,7 +8110,7 @@ index 5c9a055..d103eca 100644
  
          const float INSET = ARRANGEBUTTON.width * 0.23F;
          const float CELLW = (ARRANGEBUTTON.width - INSET * 2.F) * 0.42F;
-@@ -7679,7 +8582,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
+@@ -7679,7 +8635,7 @@ void CScrollOverview::renderCanvasMinimap(PHLMONITOR monitor) {
                  cell.color         = iconColor;
                  cell.round         = std::max(1, sc<int>(std::round(1.5F * MONITORSCALE)));
                  cell.roundingPower = 2.F;
@@ -7086,7 +8119,7 @@ index 5c9a055..d103eca 100644
              }
          }
      }
-@@ -7707,7 +8610,7 @@ void CScrollOverview::renderCanvasViewport(PHLMONITOR monitor, float renderScale
+@@ -7707,7 +8663,7 @@ void CScrollOverview::renderCanvasViewport(PHLMONITOR monitor, float renderScale
          CRectPassElement::SRectData scrim;
          scrim.box   = roundedBox;
          scrim.color = scrimColor;
@@ -7095,7 +8128,7 @@ index 5c9a055..d103eca 100644
      };
  
      drawScrim(CBox{0.F, 0.F, FULLSIZE.x, FRAMEBOX.y});
-@@ -7730,7 +8633,7 @@ void CScrollOverview::renderCanvasViewport(PHLMONITOR monitor, float renderScale
+@@ -7730,7 +8686,7 @@ void CScrollOverview::renderCanvasViewport(PHLMONITOR monitor, float renderScale
      border.round         = sc<int>(std::round(ScrollOverview::Config::getCanvasViewportRounding() * monitor->m_scale));
      border.outerRound    = border.round;
      border.roundingPower = 2.F;
@@ -7104,7 +8137,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::renderCanvasDesktopScene(PHLMONITOR monitor, float renderScale, const Time::steady_tp& now) {
-@@ -7741,7 +8644,7 @@ void CScrollOverview::renderCanvasDesktopScene(PHLMONITOR monitor, float renderS
+@@ -7741,7 +8697,7 @@ void CScrollOverview::renderCanvasDesktopScene(PHLMONITOR monitor, float renderS
      const auto renderPass = [&](bool floating) {
          for (const auto& windowRef : Desktop::windowState()->windows()) {
              const auto WINDOW = getOverviewWindowToShow(windowRef);
@@ -7113,7 +8146,7 @@ index 5c9a055..d103eca 100644
                  continue;
              if (dragActiveWindow && WINDOW == getOverviewWindowToShow(dragActiveWindow.lock()))
                  continue;
-@@ -7758,6 +8661,7 @@ void CScrollOverview::renderCanvasDesktopScene(PHLMONITOR monitor, float renderS
+@@ -7758,6 +8714,7 @@ void CScrollOverview::renderCanvasDesktopScene(PHLMONITOR monitor, float renderS
  
      renderPass(false);
      renderPass(true);
@@ -7121,7 +8154,7 @@ index 5c9a055..d103eca 100644
  
      for (const auto& window : Desktop::windowState()->windows()) {
          if (!canvasScreenFixedWindow(window))
-@@ -7768,6 +8672,58 @@ void CScrollOverview::renderCanvasDesktopScene(PHLMONITOR monitor, float renderS
+@@ -7768,6 +8725,58 @@ void CScrollOverview::renderCanvasDesktopScene(PHLMONITOR monitor, float renderS
      }
  }
  
@@ -7180,7 +8213,7 @@ index 5c9a055..d103eca 100644
  void CScrollOverview::renderChromeLayers(PHLMONITOR monitor, const Time::steady_tp& now) {
      if (!monitor)
          return;
-@@ -7787,7 +8743,7 @@ void CScrollOverview::renderChromeLayers(PHLMONITOR monitor, const Time::steady_
+@@ -7787,7 +8796,7 @@ void CScrollOverview::renderChromeLayers(PHLMONITOR monitor, const Time::steady_
              const bool ISTOP    = !TOPNS.empty() && SURFACE->m_namespace == TOPNS;
              const bool ISBOTTOM = !BOTTOMNS.empty() && SURFACE->m_namespace == BOTTOMNS;
              if (!ANIMATE || PROGRESS <= 0.001F || (!ISTOP && !ISBOTTOM)) {
@@ -7189,7 +8222,7 @@ index 5c9a055..d103eca 100644
                  continue;
              }
  
-@@ -7801,16 +8757,16 @@ void CScrollOverview::renderChromeLayers(PHLMONITOR monitor, const Time::steady_
+@@ -7801,16 +8810,16 @@ void CScrollOverview::renderChromeLayers(PHLMONITOR monitor, const Time::steady_
              Render::SRenderModifData modif;
              modif.modifs.emplace_back(Render::SRenderModifData::RMOD_TYPE_SCALECENTER, LAYERSCALE);
              modif.modifs.emplace_back(Render::SRenderModifData::RMOD_TYPE_TRANSLATE, Vector2D{0.F, ISTOP ? -DISTANCE : DISTANCE});
@@ -7209,7 +8242,7 @@ index 5c9a055..d103eca 100644
                  makeUnique<CRendererHintsPassElement>(CRendererHintsPassElement::SData{.renderModif = Render::SRenderModifData{}}));
          }
      }
-@@ -7909,7 +8865,7 @@ void CScrollOverview::renderPinnedFloatingWindows(PHLMONITOR monitor, float over
+@@ -7909,7 +8918,7 @@ void CScrollOverview::renderPinnedFloatingWindows(PHLMONITOR monitor, float over
  }
  
  void CScrollOverview::renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, const CBox& windowBox, float renderScale, const Time::steady_tp& now, const CBox* workspaceBox,
@@ -7218,7 +8251,7 @@ index 5c9a055..d103eca 100644
      if (!window)
          return;
  
-@@ -7926,7 +8882,17 @@ void CScrollOverview::renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, con
+@@ -7926,7 +8935,17 @@ void CScrollOverview::renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, con
      if (!shouldShowOverviewWindow(PSEUDOFOCUSED))
          PSEUDOFOCUSED.reset();
  
@@ -7237,7 +8270,7 @@ index 5c9a055..d103eca 100644
  
      forceWindowVisible(window);
      forceWindowSurfaceVisibility(window);
-@@ -7938,12 +8904,12 @@ void CScrollOverview::renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, con
+@@ -7938,12 +8957,12 @@ void CScrollOverview::renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, con
          shadow.color = CHyprColor{0.F, 0.F, 0.F, 0.38F * overviewProgress()};
          shadow.round = std::max(1, sc<int>(std::round(10.F * monitor->m_scale)));
          shadow.roundingPower = 2.F;
@@ -7252,7 +8285,7 @@ index 5c9a055..d103eca 100644
      }
  
      OverviewWindow::renderOverviewWindow({
-@@ -7956,6 +8922,7 @@ void CScrollOverview::renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, con
+@@ -7956,6 +8975,7 @@ void CScrollOverview::renderWindowLive(PHLMONITOR monitor, PHLWINDOW window, con
          .selected             = closeOnWindow == window,
          .dragged              = dragged,
          .cameraTransform      = isCanvasDesktop() && !dragged,
@@ -7260,7 +8293,7 @@ index 5c9a055..d103eca 100644
          .pseudoFocusWindow    = PSEUDOFOCUSWINDOW,
      });
  }
-@@ -7978,7 +8945,7 @@ void CScrollOverview::redrawAll(bool forcelowres) {
+@@ -7978,7 +8998,7 @@ void CScrollOverview::redrawAll(bool forcelowres) {
  
      for (const auto& img : images) {
          if (img && img->pWorkspace)
@@ -7269,7 +8302,7 @@ index 5c9a055..d103eca 100644
      }
  
      std::vector<PHLWINDOW> addedWindows;
-@@ -7995,7 +8962,7 @@ void CScrollOverview::redrawAll(bool forcelowres) {
+@@ -7995,7 +9015,7 @@ void CScrollOverview::redrawAll(bool forcelowres) {
          if (std::ranges::find(addedWindows, overviewWindow) != addedWindows.end())
              return;
  
@@ -7278,7 +8311,7 @@ index 5c9a055..d103eca 100644
          if (imageIt == imagesByWorkspace.end())
              return;
  
-@@ -8032,6 +8999,8 @@ void CScrollOverview::redrawAll(bool forcelowres) {
+@@ -8032,6 +9052,8 @@ void CScrollOverview::redrawAll(bool forcelowres) {
      }
  
      updateWorkspaceOverflow();
@@ -7287,7 +8320,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::damage() {
-@@ -8170,7 +9139,13 @@ int CScrollOverview::realtimePreviewTimerCallback(void* data) {
+@@ -8170,7 +9192,13 @@ int CScrollOverview::realtimePreviewTimerCallback(void* data) {
  }
  
  bool CScrollOverview::hasRunningWorkspaceAnimation() const {
@@ -7302,7 +8335,7 @@ index 5c9a055..d103eca 100644
  }
  
  bool CScrollOverview::shouldSuppressRenderDamage() const {
-@@ -8181,6 +9156,11 @@ bool CScrollOverview::shouldSuppressRenderDamage() const {
+@@ -8181,6 +9209,11 @@ bool CScrollOverview::shouldSuppressRenderDamage() const {
      if (scale->isBeingAnimated() || viewOffset->isBeingAnimated())
          return false;
  
@@ -7314,7 +8347,7 @@ index 5c9a055..d103eca 100644
      const auto ACTIVEIDX = activeWorkspaceIndex();
      const auto SCALE     = scale->value();
      const auto PITCH     = getWorkspaceRenderedPitch(MONITOR, SCALE, layout);
-@@ -8223,7 +9203,7 @@ bool CScrollOverview::shouldSuppressRenderDamage() const {
+@@ -8223,7 +9256,7 @@ bool CScrollOverview::shouldSuppressRenderDamage() const {
  
                  for (const auto& windowRef : workspaceImage->windows) {
                      const auto window = getOverviewWindowToShow(windowRef.lock());
@@ -7323,7 +8356,7 @@ index 5c9a055..d103eca 100644
                          return false;
                  }
  
-@@ -8305,10 +9285,21 @@ void CScrollOverview::sendOverviewFrameCallbacks(const Time::steady_tp& now) {
+@@ -8305,10 +9338,21 @@ void CScrollOverview::sendOverviewFrameCallbacks(const Time::steady_tp& now) {
      // every refresh, as on a plain desktop (video pacing and audio/video sync
      // depend on it). Windows no canvas shows are throttled, by the canvas of
      // the monitor they belong to.
@@ -7347,7 +8380,7 @@ index 5c9a055..d103eca 100644
                  continue;
              const auto* OWNER = canvasFrameOwner(window);
              if (OWNER != this && window != DRAGGED) {
-@@ -8343,7 +9334,7 @@ void CScrollOverview::sendOverviewFrameCallbacks(const Time::steady_tp& now) {
+@@ -8343,7 +9387,7 @@ void CScrollOverview::sendOverviewFrameCallbacks(const Time::steady_tp& now) {
                      frameWindow(fullscreenWindow, WORKSPACEOFFSET, REALTIME);
                      for (const auto& windowRef : workspaceImage->windows) {
                          const auto window = getOverviewWindowToShow(windowRef.lock());
@@ -7356,7 +8389,7 @@ index 5c9a055..d103eca 100644
                              frameWindow(window, WORKSPACEOFFSET, REALTIME);
                      }
                      continue;
-@@ -8413,10 +9404,13 @@ bool CScrollOverview::shouldAllowSurfaceFrame(SP<CWLSurfaceResource> surface, co
+@@ -8413,10 +9457,13 @@ bool CScrollOverview::shouldAllowSurfaceFrame(SP<CWLSurfaceResource> surface, co
      if (isCanvasDesktop() && canvasScreenFixedWindow(window))
          return true;
  
@@ -7371,7 +8404,7 @@ index 5c9a055..d103eca 100644
          if (canvasFrameOwner(window))
              return true;
          return std::ranges::any_of(scrollOverviews(), [](const auto& overview) {
-@@ -8450,7 +9444,7 @@ bool CScrollOverview::shouldAllowSurfaceFrame(SP<CWLSurfaceResource> surface, co
+@@ -8450,7 +9497,7 @@ bool CScrollOverview::shouldAllowSurfaceFrame(SP<CWLSurfaceResource> surface, co
  
          if (!isWorkspaceScrolling(workspaceImage->pWorkspace)) {
              const auto fullscreenWindow = getOverviewWindowToShow(Fullscreen::controller()->getFullscreenWindow(workspaceImage->pWorkspace));
@@ -7380,7 +8413,7 @@ index 5c9a055..d103eca 100644
                  return false;
          }
  
-@@ -8526,6 +9520,12 @@ bool CScrollOverview::shouldHandleSurfaceDamage(SP<CWLSurfaceResource> surface)
+@@ -8526,6 +9573,12 @@ bool CScrollOverview::shouldHandleSurfaceDamage(SP<CWLSurfaceResource> surface)
      if (isCanvasDesktop() && canvasScreenFixedWindow(window))
          return true;
  
@@ -7393,7 +8426,7 @@ index 5c9a055..d103eca 100644
      // The canvas desktop draws windows away from their real position, so the
      // damage Hyprland would report lands where nothing shows the window.
      // Instead every canvas showing it repaints, right away: a new frame from
-@@ -8534,7 +9534,7 @@ bool CScrollOverview::shouldHandleSurfaceDamage(SP<CWLSurfaceResource> surface)
+@@ -8534,7 +9587,7 @@ bool CScrollOverview::shouldHandleSurfaceDamage(SP<CWLSurfaceResource> surface)
      // asked for again at the flip, which the frame pending flag lets
      // through). This runs for the first canvas asked (the caller stops at the
      // first false), so it does the work for all of them.
@@ -7402,7 +8435,7 @@ index 5c9a055..d103eca 100644
          for (const auto& overview : scrollOverviews()) {
              if (auto* canvas = canvasOf(overview); canvas && canvas->canvasDrawsWindow(window)) {
                  canvas->selectedWorkspaceFramePending = true;
-@@ -8572,7 +9572,7 @@ bool CScrollOverview::shouldHandleSurfaceDamage(SP<CWLSurfaceResource> surface)
+@@ -8572,7 +9625,7 @@ bool CScrollOverview::shouldHandleSurfaceDamage(SP<CWLSurfaceResource> surface)
  
          if (!isWorkspaceScrolling(workspaceImage->pWorkspace)) {
              const auto fullscreenWindow = getOverviewWindowToShow(Fullscreen::controller()->getFullscreenWindow(workspaceImage->pWorkspace));
@@ -7411,7 +8444,7 @@ index 5c9a055..d103eca 100644
                  return false;
          }
  
-@@ -8611,6 +9611,8 @@ void CScrollOverview::close() {
+@@ -8611,6 +9664,8 @@ void CScrollOverview::close() {
  
      const bool ACTIVATESELECTION = activeScrollOverview().get() == this;
      setClosing(true);
@@ -7420,7 +8453,7 @@ index 5c9a055..d103eca 100644
      endNavigatorSessionIfIdle();
  
      const auto SELECTEDWORKSPACE =
-@@ -8619,25 +9621,57 @@ void CScrollOverview::close() {
+@@ -8619,25 +9674,57 @@ void CScrollOverview::close() {
      const auto finishClose = [&](const PHLWORKSPACE& finalWorkspace, const PHLWINDOW& finalWindow) {
          emitFullscreenVisibilityState(getOverviewFullscreenVisibilityWindow(finalWorkspace, finalWindow), false);
  
@@ -7489,7 +8522,7 @@ index 5c9a055..d103eca 100644
      };
  
      if (!closeOnWindow && (!SELECTEDWORKSPACE || SELECTEDWORKSPACE == MONITOR->m_activeWorkspace)) {
-@@ -8648,123 +9682,114 @@ void CScrollOverview::close() {
+@@ -8648,123 +9735,114 @@ void CScrollOverview::close() {
  
      closeOnWindow = getOverviewWindowToShow(closeOnWindow.lock());
  
@@ -7699,7 +8732,7 @@ index 5c9a055..d103eca 100644
  }
  
  bool CScrollOverview::isClosing() const {
-@@ -8772,7 +9797,7 @@ bool CScrollOverview::isClosing() const {
+@@ -8772,7 +9850,7 @@ bool CScrollOverview::isClosing() const {
  }
  
  float CScrollOverview::overviewProgress() const {
@@ -7708,7 +8741,7 @@ index 5c9a055..d103eca 100644
          return std::clamp(transitionProgress->value(), 0.F, 1.F);
  
      if (!scale)
-@@ -8809,8 +9834,10 @@ void CScrollOverview::reopen() {
+@@ -8809,8 +9887,10 @@ void CScrollOverview::reopen() {
      activateSubmapIfConfigured();
      emitFullscreenVisibilityState(Desktop::focusState()->window(), true);
      *scale = isCanvasDesktop() ? ScrollOverview::Config::getCanvasInitialZoom() : ScrollOverview::Config::getScale();
@@ -7720,7 +8753,7 @@ index 5c9a055..d103eca 100644
      damage();
  }
  
-@@ -8894,14 +9921,15 @@ void CScrollOverview::followLinkedCamera() {
+@@ -8894,14 +9974,15 @@ void CScrollOverview::followLinkedCamera() {
  // at rest at 100%; moving a window to a workspace must not move it on the
  // canvas, so it goes back exactly where it was.
  void CScrollOverview::syncCanvasWindowScreens() {
@@ -7738,7 +8771,7 @@ index 5c9a055..d103eca 100644
              !WINDOW->layoutTarget() || WINDOW->m_realPosition->isBeingAnimated())
              continue;
          const auto BOX  = canvasDrawnGlobalBox(WINDOW);
-@@ -8943,6 +9971,11 @@ void CScrollOverview::onPreRender() {
+@@ -8943,6 +10024,11 @@ void CScrollOverview::onPreRender() {
  
      focusSyncedFromWorkspaceID = WORKSPACE_INVALID;
  
@@ -7750,7 +8783,7 @@ index 5c9a055..d103eca 100644
      if (rebuildPending) {
          rebuildPending = false;
          markBlurDirty();
-@@ -8957,8 +9990,15 @@ void CScrollOverview::onWorkspaceChange() {
+@@ -8957,8 +10043,15 @@ void CScrollOverview::onWorkspaceChange() {
      if (!pMonitor || !pMonitor->m_activeWorkspace)
          return;
  
@@ -7768,7 +8801,7 @@ index 5c9a055..d103eca 100644
  
      // consume any pending gesture-driven settle (set by finishWorkspaceScrollFollow)
      const bool   GESTURESETTLE       = trackpadGestureSettlePending;
-@@ -8974,15 +10014,15 @@ void CScrollOverview::onWorkspaceChange() {
+@@ -8974,15 +10067,15 @@ void CScrollOverview::onWorkspaceChange() {
          if (!image || !image->pWorkspace)
              continue;
  
@@ -7788,7 +8821,7 @@ index 5c9a055..d103eca 100644
      const auto REMOVEDWORKSPACE = REQUESTEDREMOVEDWORKSPACE ? REQUESTEDREMOVEDWORKSPACE : SHOULDREMOVEPREVIOUSWORKSPACE ? previousStartedOn : PHLWORKSPACE{};
  
      pendingRemovedWorkspace = REMOVEDWORKSPACE;
-@@ -8995,9 +10035,12 @@ void CScrollOverview::onWorkspaceChange() {
+@@ -8995,9 +10088,12 @@ void CScrollOverview::onWorkspaceChange() {
          REMOVEDWORKSPACE &&
          std::find_if(images.begin(), images.end(), [REMOVEDWORKSPACE](const auto& image) { return image && image->pWorkspace == REMOVEDWORKSPACE; }) == images.end();
  
@@ -7802,7 +8835,7 @@ index 5c9a055..d103eca 100644
          workspaceInsertTransition.transitionFadeIn       = INSERTEDWORKSPACE;
          workspaceInsertFadeProgress->setConfig(INSERTEDWORKSPACE ? workspaceInsertFadeConfig : workspaceRemoveFadeConfig);
          workspaceInsertTransition.oldRelativeOffsets.clear();
-@@ -9007,7 +10050,7 @@ void CScrollOverview::onWorkspaceChange() {
+@@ -9007,7 +10103,7 @@ void CScrollOverview::onWorkspaceChange() {
          for (size_t i = 0; i < previousWorkspaceIDs.size(); ++i) {
              const auto OFFSET = previousWorkspaceOffsets.contains(previousWorkspaceIDs[i]) ? previousWorkspaceOffsets.at(previousWorkspaceIDs[i]) : 0.F;
              workspaceInsertTransition.oldRelativeOffsets.emplace(previousWorkspaceIDs[i], OFFSET);
@@ -7811,7 +8844,7 @@ index 5c9a055..d103eca 100644
                  workspaceInsertTransition.transitionOldRelativeOffset = OFFSET;
          }
  
-@@ -9016,15 +10059,23 @@ void CScrollOverview::onWorkspaceChange() {
+@@ -9016,15 +10112,23 @@ void CScrollOverview::onWorkspaceChange() {
              if (!images[i] || !images[i]->pWorkspace)
                  continue;
  
@@ -7838,7 +8871,7 @@ index 5c9a055..d103eca 100644
      } else {
          workspaceInsertTransition.active                 = false;
          workspaceInsertTransition.transitionWorkspaceID  = WORKSPACE_INVALID;
-@@ -9038,12 +10089,17 @@ void CScrollOverview::onWorkspaceChange() {
+@@ -9038,12 +10142,17 @@ void CScrollOverview::onWorkspaceChange() {
          if (GESTURESETTLE) // a trackpad follow committed this change: settle from the drag position, not a full pitch
              viewOffset->setValueAndWarp(axisOffsetVector(sc<float>(GESTURESETTLEOFFSET), layout));
          else
@@ -7860,7 +8893,7 @@ index 5c9a055..d103eca 100644
      markBlurDirty();
      damage();
  }
-@@ -9059,9 +10115,9 @@ void CScrollOverview::render() {
+@@ -9059,9 +10168,9 @@ void CScrollOverview::render() {
      if (g_pointerGrabOverview && g_pointerGrabOverview != this && g_pointerGrabOverview->dragActiveWindow && isOverviewPointerOnMonitor(MONITOR))
          lastMousePosLocal = getOverviewMousePosLocal(MONITOR);
  
@@ -7873,30 +8906,52 @@ index 5c9a055..d103eca 100644
  
      const auto NOW       = Time::steadyNow();
      const auto ACTIVEIDX = activeWorkspaceIndex();
-@@ -9088,20 +10144,31 @@ void CScrollOverview::render() {
-     const auto BACKDROP = WALLPAPERMODE == 1 ? SBackdropTransform{} : canvasBackdropTransform(MONITOR, SCALE);
-     if (BACKDROP.active && updateBackdropSharpCache(MONITOR, NOW)) {
-         OverviewRender::flushPass(MONITOR);
+@@ -9082,26 +10191,43 @@ void CScrollOverview::render() {
+     if (BLURALPHA > 0.001F && WALLPAPERMODE != 1)
+         updateBackdropBlurCache(MONITOR, WALLPAPERMODE, NOW);
+ 
++    if (isOrbitalLayout())
++        stepOrbitalUniverse(NOW);
++
+     // Persistent canvas mode is sharp at rest. During the navigation
+     // transition, blend the cached blurred wallpaper over that sharp source
+     // using the same progress that drives zoom, grid, and distortion.
+-    const auto BACKDROP = WALLPAPERMODE == 1 ? SBackdropTransform{} : canvasBackdropTransform(MONITOR, SCALE);
+-    if (BACKDROP.active && updateBackdropSharpCache(MONITOR, NOW)) {
+-        OverviewRender::flushPass(MONITOR);
 -        g_pHyprRenderer->draw(CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
-+        g_pHyprRenderer->draw(g_pHyprRenderer->context(), CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
-         renderBackdropTiled(MONITOR, backdropSharpFB->getTexture(), 1.F, BACKDROP);
-     } else if (WALLPAPERMODE == 0 || WALLPAPERMODE == 2) {
-         renderGlobalWallpaper(MONITOR, NOW);
-         OverviewRender::flushPass(MONITOR);
-     } else {
+-        renderBackdropTiled(MONITOR, backdropSharpFB->getTexture(), 1.F, BACKDROP);
+-    } else if (WALLPAPERMODE == 0 || WALLPAPERMODE == 2) {
+-        renderGlobalWallpaper(MONITOR, NOW);
+-        OverviewRender::flushPass(MONITOR);
+-    } else {
 -        g_pHyprRenderer->draw(CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
-+        g_pHyprRenderer->draw(g_pHyprRenderer->context(), CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
-         OverviewRender::flushPass(MONITOR);
+-        OverviewRender::flushPass(MONITOR);
++    const auto BACKDROP   = WALLPAPERMODE == 1 ? SBackdropTransform{} : canvasBackdropTransform(MONITOR, SCALE);
++    const bool HASBLURTEX = BLURALPHA > 0.001F && backdropBlurFB && backdropBlurFB->isAllocated() && backdropBlurFB->getTexture();
++    const bool OPAQUEBLUR = HASBLURTEX && BLURALPHA >= 0.999F;
++    if (!OPAQUEBLUR) {
++        if (BACKDROP.active && updateBackdropSharpCache(MONITOR, NOW)) {
++            OverviewRender::flushPass(MONITOR);
++            g_pHyprRenderer->draw(g_pHyprRenderer->context(), CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
++            renderBackdropTiled(MONITOR, backdropSharpFB->getTexture(), 1.F, BACKDROP);
++        } else if (WALLPAPERMODE == 0 || WALLPAPERMODE == 2) {
++            renderGlobalWallpaper(MONITOR, NOW);
++            OverviewRender::flushPass(MONITOR);
++        } else {
++            g_pHyprRenderer->draw(g_pHyprRenderer->context(), CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
++            OverviewRender::flushPass(MONITOR);
++        }
      }
  
-     if (BLURALPHA > 0.001F && backdropBlurFB && backdropBlurFB->isAllocated() && backdropBlurFB->getTexture())
+-    if (BLURALPHA > 0.001F && backdropBlurFB && backdropBlurFB->isAllocated() && backdropBlurFB->getTexture())
++    if (HASBLURTEX)
          renderBackdropBlurCache(MONITOR, BLURALPHA, BACKDROP);
  
 -    Event::bus()->m_events.render.stage.emit(RENDER_POST_WALLPAPER);
 +    Event::bus()->m_events.render.stage.emit(Event::SRenderStageEvent{.stage = RENDER_POST_WALLPAPER, .monitor = MONITOR, .context = g_pHyprRenderer->context()});
 +
 +    if (isOrbitalLayout()) {
-+        stepOrbitalUniverse(NOW);
 +        renderCanvasBackgroundDim(MONITOR);
 +        OverviewRender::flushPass(MONITOR);
 +        renderOrbitalScene(MONITOR, NOW);
@@ -7908,7 +8963,7 @@ index 5c9a055..d103eca 100644
  
      if (isCanvasDesktop()) {
          renderCanvasBackgroundDim(MONITOR);
-@@ -9124,6 +10191,12 @@ void CScrollOverview::render() {
+@@ -9124,6 +10250,12 @@ void CScrollOverview::render() {
                  g_minimapFlashUntil = std::max(g_minimapFlashUntil, Time::steadyNow() + std::chrono::milliseconds(1000));
              damage();
          }
@@ -7921,7 +8976,7 @@ index 5c9a055..d103eca 100644
          canvasResyncX11Windows();
          return;
      }
-@@ -9151,7 +10224,7 @@ void CScrollOverview::render() {
+@@ -9151,7 +10283,7 @@ void CScrollOverview::render() {
  
      const bool NEEDS_PRECOMPUTED_BLUR = hasVisiblePrecomputedBlurWindow(MONITOR, ACTIVEIDX, PITCH, SCALE);
      if (NEEDS_PRECOMPUTED_BLUR && overviewBlurDirty)
@@ -7930,7 +8985,7 @@ index 5c9a055..d103eca 100644
  
      OverviewRender::flushPass(MONITOR);
  
-@@ -9172,6 +10245,13 @@ void CScrollOverview::render() {
+@@ -9172,6 +10304,13 @@ void CScrollOverview::render() {
      renderChromeLayers(MONITOR, NOW);
  
      sendOverviewFrameCallbacks(NOW);
@@ -7944,7 +8999,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::fullRender() {
-@@ -9184,14 +10264,16 @@ void CScrollOverview::syncAnimationConfig() {
+@@ -9184,14 +10323,16 @@ void CScrollOverview::syncAnimationConfig() {
  
      const auto WINDOWSMOVECONFIG = Config::animationTree()->getAnimationPropertyConfig("windowsMove");
      const auto WINDOWSMOVEVALUES = WINDOWSMOVECONFIG && WINDOWSMOVECONFIG->pValues ? WINDOWSMOVECONFIG->pValues.lock() : WINDOWSMOVECONFIG;
@@ -7967,7 +9022,7 @@ index 5c9a055..d103eca 100644
  }
  
  static float hyprlerp(const float& from, const float& to, const float perc) {
-@@ -9235,22 +10317,17 @@ void CScrollOverview::releaseInputListeners() {
+@@ -9235,22 +10376,17 @@ void CScrollOverview::releaseInputListeners() {
      mouseButtonHook.reset();
      touchDownHook.reset();
      keyboardKeyHook.reset();
@@ -7995,7 +9050,7 @@ index 5c9a055..d103eca 100644
          usesSubmapKeybinds = false;
          return;
      }
-@@ -9259,48 +10336,40 @@ void CScrollOverview::activateSubmapIfConfigured() {
+@@ -9259,48 +10395,40 @@ void CScrollOverview::activateSubmapIfConfigured() {
  }
  
  void CScrollOverview::restoreSubmapIfActive() {
@@ -8058,7 +9113,7 @@ index 5c9a055..d103eca 100644
      return true;
  }
  
-@@ -9311,7 +10380,7 @@ void CScrollOverview::resetSwipe() {
+@@ -9311,7 +10439,7 @@ void CScrollOverview::resetSwipe() {
      }
  
      (*scale)    = isCanvasDesktop() ? ScrollOverview::Config::getCanvasInitialZoom() : ScrollOverview::Config::getScale();
@@ -8067,7 +9122,7 @@ index 5c9a055..d103eca 100644
          canvasNavigationActive = true;
          *transitionProgress = 1.F;
      }
-@@ -9327,7 +10396,7 @@ void CScrollOverview::onSwipeUpdate(double delta) {
+@@ -9327,7 +10455,7 @@ void CScrollOverview::onSwipeUpdate(double delta) {
  
      const float TARGET = isCanvasDesktop() ? ScrollOverview::Config::getCanvasInitialZoom() : ScrollOverview::Config::getScale();
      scale->setValueAndWarp(hyprlerp(1.F, TARGET, PERC));
@@ -8076,7 +9131,7 @@ index 5c9a055..d103eca 100644
          canvasNavigationActive = true;
          transitionProgress->setValueAndWarp(PERC);
      }
-@@ -9340,7 +10409,7 @@ void CScrollOverview::onSwipeEnd() {
+@@ -9340,7 +10468,7 @@ void CScrollOverview::onSwipeEnd() {
      }
  
      (*scale)    = isCanvasDesktop() ? ScrollOverview::Config::getCanvasInitialZoom() : ScrollOverview::Config::getScale();
@@ -8085,7 +9140,7 @@ index 5c9a055..d103eca 100644
          canvasNavigationActive = true;
          *transitionProgress = 1.F;
      }
-@@ -9372,11 +10441,11 @@ void CScrollOverview::saveSharedCanvasLayout() {
+@@ -9372,11 +10500,11 @@ void CScrollOverview::saveSharedCanvasLayout() {
      std::unordered_set<const void*> visited;
      for (const auto& windowRef : Desktop::windowState()->windows()) {
          const auto WINDOW = getOverviewWindowToShow(windowRef);
@@ -8100,7 +9155,7 @@ index 5c9a055..d103eca 100644
          std::ranges::replace(klass, '\t', ' ');
          std::ranges::replace(title, '\t', ' ');
          std::ranges::replace(title, '\n', ' ');
-@@ -9437,11 +10506,11 @@ void CScrollOverview::loadSharedCanvasLayout() {
+@@ -9437,11 +10565,11 @@ void CScrollOverview::loadSharedCanvasLayout() {
              const auto WINDOW = getOverviewWindowToShow(windowRef);
              if (!shouldShowOverviewWindow(WINDOW) || !WINDOW->layoutTarget() || used.contains(WINDOW.get()))
                  continue;
@@ -8114,7 +9169,7 @@ index 5c9a055..d103eca 100644
                  exact = WINDOW;
          }
          const auto MATCH = exact ? exact : (classCount == 1 ? byClass : PHLWINDOW{});
-@@ -9489,7 +10558,7 @@ static int saveCanvasMemory(void*) {
+@@ -9489,7 +10617,7 @@ static int saveCanvasMemory(void*) {
      std::unordered_set<const void*>                        visited;
      for (const auto& windowRef : Desktop::windowState()->windows()) {
          const auto WINDOW = getOverviewWindowToShow(windowRef);
@@ -8123,7 +9178,7 @@ index 5c9a055..d103eca 100644
              !visited.emplace(WINDOW.get()).second)
              continue;
          placements.push_back({.window = WINDOW, .box = WINDOW->layoutTarget()->position()});
-@@ -9739,7 +10808,7 @@ void CScrollOverview::landOnWindow(PHLWINDOW window) {
+@@ -9739,7 +10867,7 @@ void CScrollOverview::landOnWindow(PHLWINDOW window) {
      if (!isCanvasDesktop() || !MONITOR || closing)
          return;
  
@@ -8132,7 +9187,7 @@ index 5c9a055..d103eca 100644
          if (canvasNavigationActive)
              toggleCanvasNavigation();
          return;
-@@ -9773,7 +10842,7 @@ void CScrollOverview::landOnWindow(PHLWINDOW window) {
+@@ -9773,7 +10901,7 @@ void CScrollOverview::landOnWindow(PHLWINDOW window) {
  void CScrollOverview::summonWindow(PHLWINDOW window) {
      const auto MONITOR = pMonitor.lock();
      window             = getOverviewWindowToShow(window);
@@ -8141,7 +9196,7 @@ index 5c9a055..d103eca 100644
          return;
  
      checkpointCanvas();
-@@ -9848,16 +10917,30 @@ void CScrollOverview::revertAllNavigation() {
+@@ -9848,16 +10976,30 @@ void CScrollOverview::revertAllNavigation() {
  }
  
  void CScrollOverview::fitAllWindows() {
@@ -8174,7 +9229,7 @@ index 5c9a055..d103eca 100644
              continue;
          const auto BOX = WINDOW->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
          if (!bounds)
-@@ -9890,6 +10973,19 @@ void CScrollOverview::fitAllWindows() {
+@@ -9890,6 +11032,20 @@ void CScrollOverview::fitAllWindows() {
  }
  
  void CScrollOverview::panCamera(const Vector2D& direction) {
@@ -8184,6 +9239,7 @@ index 5c9a055..d103eca 100644
 +            return;
 +        const double step = 240.0 / std::max(0.05, orbitalCam.cur.zoom);
 +        ProgressiveCore::cam_release(&orbitalCam);
++        orbitalUserPanned = true;
 +        orbitalCam.cur.target.x += direction.x * step;
 +        orbitalCam.cur.target.z += direction.y * step;
 +        orbitalCam.to.target = orbitalCam.cur.target;
@@ -8194,7 +9250,7 @@ index 5c9a055..d103eca 100644
      const auto MONITOR = pMonitor.lock();
      if (!isCanvasDesktop() || !MONITOR)
          return;
-@@ -9901,10 +10997,18 @@ void CScrollOverview::panCamera(const Vector2D& direction) {
+@@ -9901,10 +11057,18 @@ void CScrollOverview::panCamera(const Vector2D& direction) {
  }
  
  void CScrollOverview::zoomCameraBy(float factor) {
@@ -8215,7 +9271,7 @@ index 5c9a055..d103eca 100644
      *scale           = ZOOM;
      markBlurDirty();
      damage();
-@@ -9938,7 +11042,7 @@ bool CScrollOverview::nudgeWindow(PHLWINDOW window, const Vector2D& direction, b
+@@ -9938,7 +11102,7 @@ bool CScrollOverview::nudgeWindow(PHLWINDOW window, const Vector2D& direction, b
      return true;
  }
  
@@ -8224,7 +9280,7 @@ index 5c9a055..d103eca 100644
      namespace Navigator = SpatialOverview::Navigator;
  
      if (event.state != WL_KEYBOARD_KEY_STATE_PRESSED)
-@@ -9964,7 +11068,7 @@ bool CScrollOverview::handleNavigatorKey(const IKeyboard::SKeyEvent& event, uint
+@@ -9964,7 +11128,7 @@ bool CScrollOverview::handleNavigatorKey(const IKeyboard::SKeyEvent& event, uint
  
      const bool TEXTINPUT = !(mods & (HL_MODIFIER_CTRL | HL_MODIFIER_ALT));
      const auto TEXT      = TEXTINPUT ? navigatorKeyText(event) : std::string{};
@@ -8233,7 +9289,7 @@ index 5c9a055..d103eca 100644
          if (navigatorPassesThrough(keysym, mods) || !isCanvasNavigationActive() || !Navigator::isOpen())
              return false;
          Navigator::markConsumed(event.keycode);
-@@ -9978,7 +11082,7 @@ bool CScrollOverview::handleNavigatorKey(const IKeyboard::SKeyEvent& event, uint
+@@ -9978,7 +11142,7 @@ bool CScrollOverview::handleNavigatorKey(const IKeyboard::SKeyEvent& event, uint
                                           keysym == XKB_KEY_z || keysym == XKB_KEY_Z || keysym == XKB_KEY_y || keysym == XKB_KEY_Y || keysym == XKB_KEY_slash));
      if (REPEATS) {
          const auto KEYBOARD = g_pSeatManager->m_keyboard.lock();
@@ -8242,7 +9298,7 @@ index 5c9a055..d103eca 100644
                                 KEYBOARD ? KEYBOARD->m_repeatRate : 25, [](const Navigator::SRepeatKey& key) {
                                     // A release can be lost to a panel grabbing focus; never
                                     // keep repeating a key nobody is holding.
-@@ -9994,8 +11098,8 @@ bool CScrollOverview::handleNavigatorKey(const IKeyboard::SKeyEvent& event, uint
+@@ -9994,8 +11158,8 @@ bool CScrollOverview::handleNavigatorKey(const IKeyboard::SKeyEvent& event, uint
  bool CScrollOverview::tunerKeyAction(uint32_t keysym, uint32_t mods, const std::string& text) {
      namespace Navigator = SpatialOverview::Navigator;
      auto&      STATE = Navigator::state();
@@ -8253,7 +9309,7 @@ index 5c9a055..d103eca 100644
  
      const auto selected = [&]() -> const SpatialOverview::Tuning::SParam* {
          if (STATE.tunerResults.empty())
-@@ -10070,9 +11174,9 @@ bool CScrollOverview::navigatorKeyAction(uint32_t keysym, uint32_t mods, const s
+@@ -10070,9 +11234,9 @@ bool CScrollOverview::navigatorKeyAction(uint32_t keysym, uint32_t mods, const s
          return false;
  
      auto&      STATE = Navigator::state();
@@ -8266,7 +9322,7 @@ index 5c9a055..d103eca 100644
  
      const auto queryEdited = [&](bool changed) {
          if (!changed)
-@@ -10129,7 +11233,7 @@ bool CScrollOverview::navigatorKeyAction(uint32_t keysym, uint32_t mods, const s
+@@ -10129,7 +11293,7 @@ bool CScrollOverview::navigatorKeyAction(uint32_t keysym, uint32_t mods, const s
      // Alt reaches the experiment lab's single-key actions, which plain keys
      // can no longer carry while every letter types into the search.
      if (ALT && !CTRL)
@@ -8275,7 +9331,7 @@ index 5c9a055..d103eca 100644
  
      if (const auto DIRECTION = direction(keysym)) {
          const auto FOCUSED = getOverviewWindowToShow(Desktop::focusState()->window());
-@@ -10287,7 +11391,7 @@ bool CScrollOverview::cycleAltTab(int direction) {
+@@ -10287,7 +11451,7 @@ bool CScrollOverview::cycleAltTab(int direction) {
      std::unordered_set<const void*> visited;
      for (const auto& windowRef : Desktop::windowState()->windows()) {
          const auto WINDOW = getOverviewWindowToShow(windowRef);
@@ -8284,7 +9340,7 @@ index 5c9a055..d103eca 100644
              continue;
          windows.push_back(WINDOW);
      }
-@@ -10336,7 +11440,7 @@ bool CScrollOverview::jumpCanvasMinimap(const Vector2D& rawLocal) {
+@@ -10336,7 +11500,7 @@ bool CScrollOverview::jumpCanvasMinimap(const Vector2D& rawLocal) {
      std::unordered_set<const void*> visited;
      for (const auto& windowRef : Desktop::windowState()->windows()) {
          const auto WINDOW = getOverviewWindowToShow(windowRef);
@@ -8293,7 +9349,7 @@ index 5c9a055..d103eca 100644
              continue;
          includeWorldBox(WINDOW->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT));
      }
-@@ -10431,7 +11535,7 @@ static void drawCanvasText(const std::string& text, const CBox& box, const CHypr
+@@ -10431,7 +11595,7 @@ static void drawCanvasText(const std::string& text, const CBox& box, const CHypr
      data.tex = texture;
      data.box = textBox;
      data.a = 1.F;
@@ -8302,7 +9358,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::renderExperimentChrome(PHLMONITOR monitor) {
-@@ -10450,7 +11554,7 @@ void CScrollOverview::renderExperimentChrome(PHLMONITOR monitor) {
+@@ -10450,7 +11614,7 @@ void CScrollOverview::renderExperimentChrome(PHLMONITOR monitor) {
                  CRectPassElement::SRectData mark;
                  mark.box = box.round();
                  mark.color = color;
@@ -8311,7 +9367,7 @@ index 5c9a055..d103eca 100644
              };
              arm(CBox{FRAME.x, FRAME.y, ARM, THICK});
              arm(CBox{FRAME.x, FRAME.y, THICK, ARM});
-@@ -10476,8 +11580,8 @@ void CScrollOverview::renderExperimentChrome(PHLMONITOR monitor) {
+@@ -10476,8 +11640,8 @@ void CScrollOverview::renderExperimentChrome(PHLMONITOR monitor) {
          const auto BOX = canvasDesktopWindowBox(WINDOW);
          if (BOX.empty())
              continue;
@@ -8322,7 +9378,7 @@ index 5c9a055..d103eca 100644
          if (!areas.contains(ID))
              areas[ID] = BOX;
          else {
-@@ -10497,16 +11601,16 @@ void CScrollOverview::renderExperimentChrome(PHLMONITOR monitor) {
+@@ -10497,16 +11661,16 @@ void CScrollOverview::renderExperimentChrome(PHLMONITOR monitor) {
          border.round = sc<int>(std::round(10.F * SCALE));
          border.outerRound = border.round;
          border.roundingPower = 2.F;
@@ -8342,7 +9398,7 @@ index 5c9a055..d103eca 100644
  
      if (!NAV)
          return false;
-@@ -10646,7 +11750,7 @@ void CScrollOverview::renderNavigatorWindowOverlay(PHLMONITOR monitor, PHLWINDOW
+@@ -10646,7 +11810,7 @@ void CScrollOverview::renderNavigatorWindowOverlay(PHLMONITOR monitor, PHLWINDOW
          dim.color         = CHyprColor{0.01F, 0.015F, 0.02F, ScrollOverview::Config::getNavigatorDimUnmatched() * FADE};
          dim.round         = ROUNDING;
          dim.roundingPower = 2.F;
@@ -8351,7 +9407,7 @@ index 5c9a055..d103eca 100644
      } else if (Navigator::queryActive() && !FOCUSED) {
          CBorderPassElement::SBorderData border;
          border.box           = windowBox.copy().expand(1.F * SCALE).round();
-@@ -10656,7 +11760,7 @@ void CScrollOverview::renderNavigatorWindowOverlay(PHLMONITOR monitor, PHLWINDOW
+@@ -10656,7 +11820,7 @@ void CScrollOverview::renderNavigatorWindowOverlay(PHLMONITOR monitor, PHLWINDOW
          border.round         = ROUNDING + border.borderSize;
          border.outerRound    = border.round;
          border.roundingPower = 2.F;
@@ -8360,7 +9416,7 @@ index 5c9a055..d103eca 100644
      }
  
      if (HOVERED && !FOCUSED) {
-@@ -10668,7 +11772,7 @@ void CScrollOverview::renderNavigatorWindowOverlay(PHLMONITOR monitor, PHLWINDOW
+@@ -10668,7 +11832,7 @@ void CScrollOverview::renderNavigatorWindowOverlay(PHLMONITOR monitor, PHLWINDOW
          border.round         = ROUNDING + border.borderSize * 2;
          border.outerRound    = border.round;
          border.roundingPower = 2.F;
@@ -8369,7 +9425,7 @@ index 5c9a055..d103eca 100644
      }
  
      if (!ScrollOverview::Config::getNavigatorLabels())
-@@ -10682,7 +11786,7 @@ void CScrollOverview::renderNavigatorWindowOverlay(PHLMONITOR monitor, PHLWINDOW
+@@ -10682,7 +11846,7 @@ void CScrollOverview::renderNavigatorWindowOverlay(PHLMONITOR monitor, PHLWINDOW
      data.tex = LABEL.texture;
      data.box = CBox{windowBox.x + 8.F * SCALE, windowBox.y + 8.F * SCALE, LABEL.size.x, LABEL.size.y}.round();
      data.a   = FADE * (MATCH ? 1.F : 0.4F);
@@ -8378,7 +9434,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::renderNavigatorReticle(PHLMONITOR monitor, const Time::steady_tp& now) {
-@@ -10691,7 +11795,7 @@ void CScrollOverview::renderNavigatorReticle(PHLMONITOR monitor, const Time::ste
+@@ -10691,7 +11855,7 @@ void CScrollOverview::renderNavigatorReticle(PHLMONITOR monitor, const Time::ste
  
      const float FADE   = overviewProgress();
      const auto  WINDOW = getOverviewWindowToShow(Desktop::focusState()->window());
@@ -8387,7 +9443,7 @@ index 5c9a055..d103eca 100644
          return;
  
      const auto BOX = canvasDesktopWindowBox(WINDOW);
-@@ -10712,7 +11816,7 @@ void CScrollOverview::renderNavigatorReticle(PHLMONITOR monitor, const Time::ste
+@@ -10712,7 +11876,7 @@ void CScrollOverview::renderNavigatorReticle(PHLMONITOR monitor, const Time::ste
      border.round         = ROUNDING + sc<int>(GAP);
      border.outerRound    = border.round + border.borderSize;
      border.roundingPower = 2.F;
@@ -8396,7 +9452,7 @@ index 5c9a055..d103eca 100644
  }
  
  void CScrollOverview::renderNavigatorHud(PHLMONITOR monitor) {
-@@ -10757,19 +11861,19 @@ void CScrollOverview::renderNavigatorHud(PHLMONITOR monitor) {
+@@ -10757,19 +11921,19 @@ void CScrollOverview::renderNavigatorHud(PHLMONITOR monitor) {
      data.tex = texture;
      data.box = box.round();
      data.a   = EASE;
@@ -8419,7 +9475,7 @@ index 5c9a055..d103eca 100644
      }
      RENDERDATA.primarySurfaceUVTopLeft     = PREVIOUSTL;
      RENDERDATA.primarySurfaceUVBottomRight = PREVIOUSBR;
-@@ -10789,7 +11893,7 @@ static void applyCanvasSnapshot(const std::vector<SCanvasSavedWindow>& snapshot)
+@@ -10789,7 +11953,7 @@ static void applyCanvasSnapshot(const std::vector<SCanvasSavedWindow>& snapshot)
          if (!validMapped(w) || !w->layoutTarget()) continue;
          if (const auto ws = saved.workspace.lock(); ws) {
              moveCanvasWindowToWorkspace(w, ws);
@@ -8428,7 +9484,7 @@ index 5c9a055..d103eca 100644
          }
          const auto TARGET = w->layoutTarget(); // moving workspaces can replace it
          if (!TARGET) continue;
-@@ -10815,7 +11919,7 @@ bool CScrollOverview::canvasRedo() {
+@@ -10815,7 +11979,7 @@ bool CScrollOverview::canvasRedo() {
  }
  
  bool CScrollOverview::flightDeckAction(const std::string& action) {
@@ -8437,7 +9493,7 @@ index 5c9a055..d103eca 100644
      const auto m = pMonitor.lock();
      if (action == "back") {
          if (SpatialOverview::Experiments::on(ECanvasExperiment::Landing) || SpatialOverview::Experiments::on(ECanvasExperiment::AltTab)) {
-@@ -10871,10 +11975,18 @@ bool CScrollOverview::flightDeckAction(const std::string& action) {
+@@ -10871,10 +12035,18 @@ bool CScrollOverview::flightDeckAction(const std::string& action) {
          return true;
      }
      if (action == "zoom in" || action == "zoom out") {
@@ -8457,7 +9513,7 @@ index 5c9a055..d103eca 100644
      if (action.starts_with("pan ") || action.starts_with("nudge ")) {
          const auto DIRECTION = action.substr(action.find(' ') + 1);
          const Vector2D VECTOR = DIRECTION == "left" ? Vector2D{-1, 0} : DIRECTION == "right" ? Vector2D{1, 0} : DIRECTION == "up" ? Vector2D{0, -1} : Vector2D{0, 1};
-@@ -10886,8 +11998,8 @@ bool CScrollOverview::flightDeckAction(const std::string& action) {
+@@ -10886,8 +12058,8 @@ bool CScrollOverview::flightDeckAction(const std::string& action) {
      }
      if (action.starts_with("area ")) {
          int id=0; try { id=std::stoi(action.substr(5)); } catch (...) { return false; }
@@ -8468,7 +9524,7 @@ index 5c9a055..d103eca 100644
          for (const auto& w : Desktop::windowState()->windows())
              if (shouldShowOverviewWindow(w) && w->m_workspace==ws) return followCanvasWindow(w,true,true);
          return false;
-@@ -10947,7 +12059,7 @@ bool CScrollOverview::canvasPlaceAction(const std::string& action) {
+@@ -10947,7 +12119,7 @@ bool CScrollOverview::canvasPlaceAction(const std::string& action) {
          return true;
      // You are at the place of the workspace you were on.
      if (g_place == 0) {
@@ -8477,7 +9533,7 @@ index 5c9a055..d103eca 100644
          g_place            = ID >= 1 && ID <= 10 ? sc<int>(ID) : 1;
          g_placeAnchor      = g_place;
          g_placeAnchorCamera = viewOffset->goal();
-@@ -11000,7 +12112,7 @@ bool CScrollOverview::canvasPlaceAction(const std::string& action) {
+@@ -11000,7 +12172,7 @@ bool CScrollOverview::canvasPlaceAction(const std::string& action) {
      try { place = std::stoi(action.substr(5)); } catch (...) { return false; }
      const bool STAY   = action.ends_with(" stay");
      const auto WINDOW = getOverviewWindowToShow(Desktop::focusState()->window());
@@ -8487,7 +9543,7 @@ index 5c9a055..d103eca 100644
          return place >= 1 && place <= 10;
      checkpointCanvas();
 diff --git a/scrollOverview.hpp b/scrollOverview.hpp
-index 6d86eaf..1784302 100644
+index 6d86eaf..c77538a 100644
 --- a/scrollOverview.hpp
 +++ b/scrollOverview.hpp
 @@ -20,6 +20,7 @@
@@ -8603,7 +9659,7 @@ index 6d86eaf..1784302 100644
  
      bool                             swipe = false;
  
-@@ -460,6 +475,63 @@ class CScrollOverview : public IOverview {
+@@ -460,6 +475,74 @@ class CScrollOverview : public IOverview {
      bool                             trackpadGestureSettlePending = false;
      double                           trackpadGestureSettleOffset  = 0.0;
  
@@ -8640,8 +9696,17 @@ index 6d86eaf..1784302 100644
 +    double                                                                orbitalZoomGoal        = 1.0;
 +    bool                                                                  orbitalZoomHasAnchor   = false;
 +    Vector2D                                                              orbitalZoomAnchorLocal{};
-+    int                                                                   orbitalLastDetachedId  = 0;
-+    wl_event_source*                                                      orbitalFrameTimer      = nullptr;
++    int                                                                   orbitalLastDetachedId       = 0;
++    int                                                                   orbitalLastDisbandHubId     = 0;
++    std::vector<int>                                                      orbitalLastDisbandedIds;
++    bool                                                                  orbitalUserPanned           = false;
++    double                                                                orbitalPanIgnoreTinyUntilMs = 0.0;
++    double                                                                orbitalBackdropRefZoom      = 1.0;
++    Vector2D                                                              orbitalBackdropCursor{};
++    bool                                                                  orbitalBackdropCursorInit   = false;
++    double                                                                superAltButtonPanDist       = 0.0;
++    wl_event_source*                                                      orbitalFrameTimer           = nullptr;
++    bool                                                                  orbitalFrameArmed           = false;
 +
 +    void                                  initOrbitalUniverse();
 +    void                                  freeOrbitalUniverse();
@@ -8650,6 +9715,7 @@ index 6d86eaf..1784302 100644
 +    void                                  stepOrbitalUniverse(const Time::steady_tp& now);
 +    double                                orbitalSystemFitZoom(PHLMONITOR monitor, const ProgressiveCore::Body* b) const;
 +    void                                  flyOrbitalCameraTo(PHLMONITOR monitor, ProgressiveCore::Body* b, bool refit, double durMs = -1.0);
++    void                                  fitAllOrbitalBodies(PHLMONITOR monitor, double durMs = -1.0);
 +    std::vector<SOrbitalProjectedBody>    projectOrbitalBodies(PHLMONITOR monitor) const;
 +    PHLWINDOW                             orbitalWindowAtPoint(const Vector2D& point, size_t* workspaceIdx = nullptr) const;
 +    void                                  renderOrbitalRings(PHLMONITOR monitor);
@@ -8658,6 +9724,7 @@ index 6d86eaf..1784302 100644
 +    bool                                  beginOrbitalDrag(PHLWINDOW window, const Vector2D& localPos);
 +    void                                  updateOrbitalDrag(const Vector2D& localPos);
 +    void                                  endOrbitalDrag();
++    void                                  panOrbitalBy(const Vector2D& deltaLocal, bool applyPanSensitivity = false, bool respectFlyGrace = false);
 +    void                                  zoomOrbitalBy(float factor, const Vector2D* anchorLocal = nullptr);
 +    void                                  fitOrbitalSystem();
 +    bool                                  moveOrbitalSelection(const std::string& direction);

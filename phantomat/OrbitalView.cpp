@@ -138,6 +138,10 @@ void CScrollOverview::freeOrbitalUniverse() {
     orbitalLastDisbandedIds.clear();
     orbitalUserPanned           = false;
     orbitalPanIgnoreTinyUntilMs = 0.0;
+    orbitalBackdropRefZoom      = 1.0;
+    orbitalBackdropCursor       = {};
+    orbitalBackdropCursorInit   = false;
+    orbitalFrameArmed           = false;
     if (orbitalFrameTimer) {
         wl_event_source_remove(orbitalFrameTimer);
         orbitalFrameTimer = nullptr;
@@ -154,7 +158,11 @@ void CScrollOverview::syncOrbitalParams() {
     params.star_kepler                  = ScrollOverview::Config::getOrbitalStarKepler();
     params.inclination                  = ScrollOverview::Config::getOrbitalInclination();
     params.settle_rate                  = ScrollOverview::Config::getOrbitalSettleRate();
-    ProgressiveCore::uni_set_params(&orbitalUni, &params);
+    const auto eq = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+    if (!eq(params.orbit_gap, orbitalUni.p.orbit_gap) || !eq(params.orbit_speed, orbitalUni.p.orbit_speed) ||
+        !eq(params.star_kepler, orbitalUni.p.star_kepler) || !eq(params.inclination, orbitalUni.p.inclination) ||
+        !eq(params.settle_rate, orbitalUni.p.settle_rate))
+        ProgressiveCore::uni_set_params(&orbitalUni, &params);
 }
 
 double CScrollOverview::orbitalSystemFitZoom(PHLMONITOR monitor, const ProgressiveCore::Body* b) const {
@@ -381,9 +389,12 @@ void CScrollOverview::syncOrbitalUniverse() {
         orbitalCam.to          = orbitalCam.cur;
         orbitalCam.follow      = centralPlanet;
         orbitalCam.tweening    = false;
-        orbitalZoomGoal        = fitZ;
-        orbitalZoomSmoothing   = false;
-        orbitalUserPanned      = false;
+        orbitalZoomGoal             = fitZ;
+        orbitalZoomSmoothing        = false;
+        orbitalUserPanned           = false;
+        orbitalBackdropRefZoom      = std::max(0.05, fitZ);
+        orbitalBackdropCursor       = lastMousePosLocal;
+        orbitalBackdropCursorInit   = true;
     } else if (centralPlanet && !orbitalCam.follow && !orbitalPanning && !orbitalCam.tweening && !orbitalUserPanned && orbitalLastDisbandHubId == 0) {
         orbitalCam.follow = centralPlanet;
     }
@@ -398,6 +409,15 @@ void CScrollOverview::stepOrbitalUniverse(const Time::steady_tp& now) {
 
     const double dt = std::clamp(std::chrono::duration<double>(now - lastOrbitalTick).count(), 0.0, 0.05);
     lastOrbitalTick = now;
+
+    if (!orbitalBackdropCursorInit) {
+        orbitalBackdropCursor     = lastMousePosLocal;
+        orbitalBackdropCursorInit = true;
+    } else if (dt > 0.0) {
+        const double curAlpha      = 1.0 - std::exp(-18.0 * dt);
+        orbitalBackdropCursor.x   += (lastMousePosLocal.x - orbitalBackdropCursor.x) * curAlpha;
+        orbitalBackdropCursor.y   += (lastMousePosLocal.y - orbitalBackdropCursor.y) * curAlpha;
+    }
 
     syncOrbitalParams();
     ProgressiveCore::uni_step(&orbitalUni, dt);
@@ -418,16 +438,27 @@ void CScrollOverview::stepOrbitalUniverse(const Time::steady_tp& now) {
                     const float  monScale = std::max(0.01F, MONITOR->m_scale);
                     const double cx       = MONITOR->m_size.x * 0.5;
                     const double cy       = MONITOR->m_size.y * 0.5;
+                    const double sx       = orbitalZoomAnchorLocal.x / monScale;
+                    const double sy       = orbitalZoomAnchorLocal.y / monScale;
+                    const double dx       = (sx - cx) * (1.0 / curZ - 1.0 / nextZ);
+                    const double dy       = (sy - cy) * (1.0 / curZ - 1.0 / nextZ);
+                    const double cyaw     = std::cos(orbitalCam.cur.yaw);
+                    const double syaw     = std::sin(orbitalCam.cur.yaw);
+                    auto         delta    = ProgressiveCore::v3(dx * cyaw + dy * syaw, 0.0, -dx * syaw + dy * cyaw);
                     ProgressiveCore::V3 before{}, after{};
                     auto tempCam     = orbitalCam;
                     tempCam.cur.zoom = curZ;
                     auto nextCam     = orbitalCam;
                     nextCam.cur.zoom = nextZ;
-                    if (ProgressiveCore::cam_unproject(&tempCam, orbitalZoomAnchorLocal.x / monScale, orbitalZoomAnchorLocal.y / monScale, cx, cy, 0.0, &before) &&
-                        ProgressiveCore::cam_unproject(&nextCam, orbitalZoomAnchorLocal.x / monScale, orbitalZoomAnchorLocal.y / monScale, cx, cy, 0.0, &after)) {
-                        orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, ProgressiveCore::v3_sub(before, after));
-                        orbitalCam.to.target  = orbitalCam.cur.target;
+                    if (ProgressiveCore::cam_unproject(&tempCam, sx, sy, cx, cy, 0.0, &before) &&
+                        ProgressiveCore::cam_unproject(&nextCam, sx, sy, cx, cy, 0.0, &after)) {
+                        const auto   unproj = ProgressiveCore::v3_sub(before, after);
+                        const double linLen = std::max(1.0, ProgressiveCore::v3_len(delta));
+                        if (ProgressiveCore::v3_len(unproj) <= linLen * 3.5)
+                            delta = unproj;
                     }
+                    orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, delta);
+                    orbitalCam.to.target  = orbitalCam.cur.target;
                 }
             }
             orbitalCam.cur.zoom = nextZ;
@@ -454,6 +485,9 @@ void CScrollOverview::stepOrbitalUniverse(const Time::steady_tp& now) {
     std::erase_if(orbitalShockwaves, [&](const SOrbitalShockwave& sw) { return orbitalUni.time - sw.t0 > 0.55; });
 
     bool anyActive = ProgressiveCore::cam_moving(&orbitalCam) || orbitalZoomSmoothing || !orbitalShockwaves.empty();
+    if (!anyActive && ScrollOverview::Config::getOrbitalWallpaperParallax() > 0.001F &&
+        orbitalBackdropCursor.distanceSq(lastMousePosLocal) > 0.25)
+        anyActive = true;
     if (!anyActive && std::abs(orbitalUni.p.orbit_speed) > 0.01) {
         for (int i = 0; i < orbitalUni.n; ++i) {
             if (orbitalUni.bodies[i]->parent) {
@@ -477,15 +511,22 @@ void CScrollOverview::stepOrbitalUniverse(const Time::steady_tp& now) {
                 g_pCompositor->m_wlEventLoop,
                 [](void* data) -> int {
                     auto* self = static_cast<CScrollOverview*>(data);
-                    if (self && !self->isClosing())
-                        self->damage();
+                    if (self) {
+                        self->orbitalFrameArmed = false;
+                        if (!self->isClosing())
+                            self->damage();
+                    }
                     return 0;
                 },
                 this);
         }
-        if (orbitalFrameTimer)
-            wl_event_source_timer_update(orbitalFrameTimer, 8);
-        else
+        if (orbitalFrameTimer) {
+            const auto   MON     = pMonitor.lock();
+            const double hz      = (MON && MON->m_refreshRate > 1.F) ? MON->m_refreshRate : 60.0;
+            const int    frameMs = std::clamp(sc<int>(std::lround(1000.0 / hz)) - 1, 4, 33);
+            orbitalFrameArmed    = true;
+            wl_event_source_timer_update(orbitalFrameTimer, frameMs);
+        } else
             damage();
     }
 }
@@ -766,7 +807,7 @@ void CScrollOverview::renderOrbitalScene(PHLMONITOR monitor, const Time::steady_
 
     const auto projected = projectOrbitalBodies(monitor);
     for (const auto& item : projected) {
-        if (!orbitalBoxIntersectsMonitor(item.box, monitor))
+        if (item.alphaScale <= 0.005F || item.box.width < 2 || item.box.height < 2 || !orbitalBoxIntersectsMonitor(item.box, monitor))
             continue;
         renderWindowLive(monitor, item.window, item.box, item.renderScale, now, nullptr, item.body == orbitalDragBody, item.alphaScale);
     }
@@ -819,14 +860,23 @@ void CScrollOverview::updateOrbitalDrag(const Vector2D& localPos) {
     const double cy       = MONITOR->m_size.y * 0.5;
 
     if (orbitalPanning) {
+        const double z    = std::max(1e-4, orbitalCam.cur.zoom);
+        const double dx   = (localPos.x - orbitalPanLastLocal.x) / (z * monScale);
+        const double dy   = (localPos.y - orbitalPanLastLocal.y) / (z * monScale);
+        const double cyaw = std::cos(orbitalCam.cur.yaw);
+        const double syaw = std::sin(orbitalCam.cur.yaw);
+        auto         d    = ProgressiveCore::v3(-(dx * cyaw + dy * syaw), 0.0, dx * syaw - dy * cyaw);
         ProgressiveCore::V3 p0{}, p1{};
         if (ProgressiveCore::cam_unproject(&orbitalCam, orbitalPanLastLocal.x / monScale, orbitalPanLastLocal.y / monScale, cx, cy, 0.0, &p0) &&
             ProgressiveCore::cam_unproject(&orbitalCam, sx, sy, cx, cy, 0.0, &p1)) {
-            const auto d         = ProgressiveCore::v3_sub(p0, p1);
-            orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, d);
-            orbitalCam.to.target  = orbitalCam.cur.target;
+            const auto   unproj = ProgressiveCore::v3_sub(p0, p1);
+            const double linLen = std::max(1.0, ProgressiveCore::v3_len(d));
+            if (ProgressiveCore::v3_len(unproj) <= linLen * 3.5)
+                d = unproj;
         }
-        orbitalPanLastLocal = localPos;
+        orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, d);
+        orbitalCam.to.target  = orbitalCam.cur.target;
+        orbitalPanLastLocal   = localPos;
         damage();
         return;
     }
@@ -884,7 +934,7 @@ void CScrollOverview::panOrbitalBy(const Vector2D& deltaLocal, bool applyPanSens
         return;
 
     const double sens   = applyPanSensitivity ? ScrollOverview::Config::getPanSensitivity() : 1.0;
-    const double factor = sens / (std::max(0.01, orbitalCam.cur.zoom) * std::max(0.01F, MONITOR->m_scale));
+    const double factor = sens / (std::max(1e-4, orbitalCam.cur.zoom) * std::max(0.01F, MONITOR->m_scale));
     const double dx     = deltaLocal.x * factor;
     const double dz     = deltaLocal.y * factor;
     const double cy     = std::cos(orbitalCam.cur.yaw);

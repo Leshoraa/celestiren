@@ -408,6 +408,15 @@ void uni_free(Universe* u) {
 }
 
 void uni_set_params(Universe* u, const OrbitParams* p) {
+    const auto eq = [](double a, double b) { return std::fabs(a - b) < 1e-9; };
+    const bool unchanged = eq(u->p.orbit_gap, p->orbit_gap) && eq(u->p.orbit_speed, p->orbit_speed) &&
+        eq(u->p.star_kepler, p->star_kepler) && eq(u->p.inclination, p->inclination) &&
+        eq(u->p.settle_rate, p->settle_rate) && eq(u->p.mass_scale, p->mass_scale) &&
+        eq(u->p.collision_scale, p->collision_scale);
+    if (unchanged) {
+        u->p = *p;
+        return;
+    }
     u->p = *p;
     for (int i = 0; i < u->n; i++) {
         Body* b = u->bodies[i];

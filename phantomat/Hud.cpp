@@ -57,6 +57,8 @@ namespace SpatialOverview::Hud {
         SP<Render::ITexture> g_gridTile;
         std::string          g_gridTileKey;
 
+        std::unordered_map<uint64_t, SOrbitalRingTex> g_orbitalRings;
+
         cairo_surface_t*     g_measureSurface = nullptr;
         cairo_t*             g_measure        = nullptr;
 
@@ -1099,6 +1101,28 @@ namespace SpatialOverview::Hud {
         if (pts.size() < 4 || pts.size() != depths.size())
             return {};
 
+        uint64_t key = 1469598103934665603ULL;
+        const auto mixU64 = [&key](uint64_t v) {
+            key ^= v;
+            key *= 1099511628211ULL;
+        };
+        mixU64(pts.size());
+        for (size_t i = 0; i < pts.size(); ++i) {
+            mixU64(static_cast<uint64_t>(std::llround(pts[i].x * 4.0)));
+            mixU64(static_cast<uint64_t>(std::llround(pts[i].y * 4.0)));
+        }
+        mixU64(static_cast<uint64_t>(std::llround(minDepth * 0.5)));
+        mixU64(static_cast<uint64_t>(std::llround(maxDepth * 0.5)));
+        mixU64(static_cast<uint64_t>(std::lround(color.r * 255.F)));
+        mixU64(static_cast<uint64_t>(std::lround(color.g * 255.F)));
+        mixU64(static_cast<uint64_t>(std::lround(color.b * 255.F)));
+        mixU64(static_cast<uint64_t>(std::lround(lineAlpha * 255.F)));
+        mixU64(static_cast<uint64_t>(std::lround(glowAlpha * 255.F)));
+        mixU64(static_cast<uint64_t>(std::lround(thicknessPx * 4.F)));
+        mixU64(static_cast<uint64_t>(std::lround(glowWidthPx * 4.F)));
+        if (const auto it = g_orbitalRings.find(key); it != g_orbitalRings.end() && it->second.texture)
+            return it->second;
+
         const double pad = std::ceil(std::max<double>(glowWidthPx * 0.5, thicknessPx) + 4.0);
         double       minX = 1e30, minY = 1e30, maxX = -1e30, maxY = -1e30;
         for (const auto& p : pts) {
@@ -1163,6 +1187,11 @@ namespace SpatialOverview::Hud {
         cairo_destroy(cr);
         SOrbitalRingTex out{.texture = upload(surface), .box = CBox{ox, oy, sc<double>(w), sc<double>(h)}};
         cairo_surface_destroy(surface);
+        if (out.texture) {
+            if (g_orbitalRings.size() >= 16)
+                g_orbitalRings.clear();
+            g_orbitalRings.emplace(key, out);
+        }
         return out;
     }
 
@@ -1258,6 +1287,7 @@ namespace SpatialOverview::Hud {
         g_labelWidths.clear();
         g_gridTile.reset();
         g_gridTileKey.clear();
+        g_orbitalRings.clear();
         g_palette = SCachedPalette{};
         g_chrome  = SCachedChrome{};
         Icons::shutdown();

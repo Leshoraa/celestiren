@@ -14,7 +14,7 @@ SOURCES = main.cpp BarrelShader.cpp Config.cpp DropIndicator.cpp Experiments.cpp
           OverviewPassElement.cpp OverviewRender.cpp Popups.cpp Cursor.cpp Tuning.cpp Window.cpp scrollOverview.cpp
 OBJECTS = $(SOURCES:%.cpp=$(OBJDIR)/%.o)
 PKGS    = pixman-1 libdrm hyprland pangocairo libinput libudev wayland-server xkbcommon '$(LUA_PKG) >= 5.4'
-CXXFLAGS_ALL = -fPIC $(EXTRA_FLAGS) -I.build -g -std=c++2b -Wno-narrowing `pkg-config --cflags $(PKGS)`
+CXXFLAGS_ALL = -fPIC $(EXTRA_FLAGS) -I.build -O2 -g -std=c++2b -Wno-narrowing `pkg-config --cflags $(PKGS)`
 
 ifeq ($(CXX),g++)
     EXTRA_FLAGS += -fno-gnu-unique

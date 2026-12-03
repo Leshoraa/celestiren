@@ -656,7 +656,7 @@ static void renderOverviewWindowShadow(PHLMONITOR monitor, const PHLWINDOW& wind
     const float shadowScale      = std::clamp(PSHADOWSCALE, 0.F, 1.F);
     const auto  shadowOffset     = Vector2D{PSHADOWOFFSET.x, PSHADOWOFFSET.y} * monitor->m_scale * metrics.renderScale;
 
-    if (rangePx <= 0)
+    if (rangePx <= 1 || windowBox.width < 20.0 || windowBox.height < 20.0)
         return;
 
     CBox shadowBaseBox = getOverviewOuterBorderBox(windowBox, metrics);

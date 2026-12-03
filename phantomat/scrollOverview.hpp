@@ -513,8 +513,12 @@ class CScrollOverview : public IOverview {
     std::vector<int>                                                      orbitalLastDisbandedIds;
     bool                                                                  orbitalUserPanned           = false;
     double                                                                orbitalPanIgnoreTinyUntilMs = 0.0;
+    double                                                                orbitalBackdropRefZoom      = 1.0;
+    Vector2D                                                              orbitalBackdropCursor{};
+    bool                                                                  orbitalBackdropCursorInit   = false;
     double                                                                superAltButtonPanDist       = 0.0;
     wl_event_source*                                                      orbitalFrameTimer           = nullptr;
+    bool                                                                  orbitalFrameArmed           = false;
 
     void                                  initOrbitalUniverse();
     void                                  freeOrbitalUniverse();

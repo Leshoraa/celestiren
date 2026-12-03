@@ -39,51 +39,39 @@ static CRegion roundedRectRegion(const CBox& box, int rounding, float roundingPo
     if (radius <= 0)
         return CRegion{ROUNDEDBOX};
 
-    CRegion    region;
-    const auto power = std::max(roundingPower, 0.1F);
+    CRegion      region;
+    const auto   power     = std::max(roundingPower, 0.1F);
+    const double radiusPow = std::pow(radius, power);
+    const int    midStart  = radius;
+    const int    midEnd    = h - radius;
 
-    auto insetForRow = [radius, h, power](int row) {
-        const double rowCenter = row + 0.5;
-        double       dy        = 0.0;
-
-        if (rowCenter < radius)
-            dy = radius - rowCenter;
-        else if (rowCenter > h - radius)
-            dy = rowCenter - (h - radius);
-
+    auto insetForCornerRow = [radius, power, radiusPow](int cornerRow) {
+        const double dy = radius - (cornerRow + 0.5);
         if (dy <= 0.0)
             return 0;
-
-        const double radiusPow = std::pow(radius, power);
-        const double inner     = std::pow(std::max(0.0, radiusPow - std::pow(dy, power)), 1.0 / power);
+        const double inner = std::pow(std::max(0.0, radiusPow - std::pow(dy, power)), 1.0 / power);
         return std::clamp(sc<int>(std::ceil(radius - inner)), 0, radius);
     };
 
     int runStart = 0;
-    int runInset = insetForRow(0);
-
-    auto addRun = [&](int from, int to, int inset) {
-        if (to <= from)
-            return;
-
-        const int width = w - inset * 2;
-        if (width <= 0)
-            return;
-
-        region.add(CBox{x + inset, y + from, width, to - from});
-    };
-
-    for (int row = 1; row < h; ++row) {
-        const int inset = insetForRow(row);
+    int runInset = insetForCornerRow(0);
+    for (int row = 1; row < radius; ++row) {
+        const int inset = insetForCornerRow(row);
         if (inset == runInset)
             continue;
-
-        addRun(runStart, row, runInset);
+        if (w - runInset * 2 > 0) {
+            region.add(CBox{x + runInset, y + runStart, w - runInset * 2, row - runStart});
+            region.add(CBox{x + runInset, y + h - row, w - runInset * 2, row - runStart});
+        }
         runStart = row;
         runInset = inset;
     }
-
-    addRun(runStart, h, runInset);
+    if (radius > runStart && w - runInset * 2 > 0) {
+        region.add(CBox{x + runInset, y + runStart, w - runInset * 2, radius - runStart});
+        region.add(CBox{x + runInset, y + h - radius, w - runInset * 2, radius - runStart});
+    }
+    if (midEnd > midStart)
+        region.add(CBox{x, y + midStart, w, midEnd - midStart});
 
     return region;
 }

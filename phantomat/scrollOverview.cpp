@@ -1838,8 +1838,6 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
                     }
                 } else {
                     setCanvasCursor("left_ptr");
-                    if (isOrbitalLayout() && ScrollOverview::Config::getOrbitalWallpaperParallax() > 0.001F)
-                        damage();
                     size_t     hoverEmptyWsIdx = viewportCurrentWorkspace;
                     const auto HOVERWS         = workspaceAtOverviewCursor(&hoverEmptyWsIdx);
                     if (HOVERWS) {
@@ -1861,6 +1859,10 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
                 }
             }
         }
+
+        if (isOrbitalLayout() && !orbitalFrameArmed && ScrollOverview::Config::getOrbitalWallpaperParallax() > 0.001F &&
+            orbitalBackdropCursor.distanceSq(lastMousePosLocal) > 0.25)
+            damage();
 
         //  highlightHoverDebug();
     };
@@ -2333,6 +2335,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
                 const float sensitivity = (e.source == WL_POINTER_AXIS_SOURCE_WHEEL ? 0.008F : 0.0035F) * effFactor;
                 const float factor      = std::exp(-sc<float>(e.delta) * sensitivity);
                 const auto  mousePos    = getOverviewMousePosLocal(pMonitor.lock());
+                lastMousePosLocal       = mousePos;
                 zoomOrbitalBy(factor, &mousePos);
             } else if (e.axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL && e.delta != 0.0) {
                 if (const auto MONITOR = pMonitor.lock())
@@ -2958,38 +2961,33 @@ CScrollOverview::SBackdropTransform CScrollOverview::canvasBackdropTransform(PHL
         if (PROGRESS <= 0.001F)
             return result;
 
-        const double baseWpZoom = ScrollOverview::Config::getOrbitalWallpaperZoom();
+        const double baseWpZoom  = ScrollOverview::Config::getOrbitalWallpaperZoom();
         const double parStrength = ScrollOverview::Config::getOrbitalWallpaperParallax();
-        double       relCamZoom = 1.0;
+        double       relCamZoom  = 1.0;
         if (orbitalUniInit) {
-            const auto* refBody = orbitalCam.follow ? orbitalCam.follow : (orbitalUni.n > 0 ? ProgressiveCore::uni_root_of(orbitalUni.bodies[0]) : nullptr);
-            const double fitZ   = orbitalSystemFitZoom(monitor, refBody);
-            if (fitZ > 0.01)
-                relCamZoom = std::clamp(std::pow(orbitalCam.cur.zoom / fitZ, 0.18), 0.92, 1.32);
+            const double refZ    = std::max(0.05, orbitalBackdropRefZoom > 0.0 ? orbitalBackdropRefZoom : 1.0);
+            const double logZoom = std::log(std::max(1e-6, orbitalCam.cur.zoom) / refZ);
+            relCamZoom           = std::exp(0.14 * std::clamp(logZoom, -7.5, 4.5));
         }
 
-        const double targetScale = std::clamp(baseWpZoom * relCamZoom, 1.02, 1.6);
+        const double targetScale = std::clamp(baseWpZoom * relCamZoom, 0.40, 2.40);
         result.scale             = sc<float>(1.0 + (targetScale - 1.0) * PROGRESS);
 
         if (parStrength > 0.001 && orbitalUniInit) {
             const float    monScale = std::max(0.01F, monitor->m_scale);
             const Vector2D full     = monitor->m_transformedSize;
             const Vector2D center   = full * 0.5;
-            const Vector2D cursor   = lastMousePosLocal;
+            const Vector2D cursor   = orbitalBackdropCursorInit ? orbitalBackdropCursor : lastMousePosLocal;
+            const double   panZoom  = std::max(1e-4, orbitalCam.cur.zoom);
 
             Vector2D shift{};
-            shift.x -= orbitalCam.cur.target.x * 0.14 * monScale * parStrength;
-            shift.y -= orbitalCam.cur.target.z * 0.14 * monScale * parStrength;
+            shift.x -= orbitalCam.cur.target.x * panZoom * 0.14 * monScale * parStrength;
+            shift.y -= orbitalCam.cur.target.z * panZoom * 0.14 * monScale * parStrength;
             shift.x -= orbitalCam.cur.yaw * 160.0 * monScale * parStrength;
             shift.y += (orbitalCam.cur.pitch - M_PI * 0.5) * 140.0 * monScale * parStrength;
-            shift.x += (center.x - cursor.x) * 0.055 * parStrength;
-            shift.y += (center.y - cursor.y) * 0.055 * parStrength;
-            shift = shift * PROGRESS;
-
-            const double marginX = std::max(0.0, (result.scale - 1.0) * full.x * 0.48);
-            const double marginY = std::max(0.0, (result.scale - 1.0) * full.y * 0.48);
-            result.offset.x      = std::clamp(shift.x, -marginX, marginX);
-            result.offset.y      = std::clamp(shift.y, -marginY, marginY);
+            shift.x += (center.x - cursor.x) * 0.045 * parStrength;
+            shift.y += (center.y - cursor.y) * 0.045 * parStrength;
+            result.offset = shift * PROGRESS;
         }
 
         result.active = result.offset.size() > 0.25 || std::abs(result.scale - 1.F) > 0.0005F;
@@ -10193,29 +10191,35 @@ void CScrollOverview::render() {
     if (BLURALPHA > 0.001F && WALLPAPERMODE != 1)
         updateBackdropBlurCache(MONITOR, WALLPAPERMODE, NOW);
 
+    if (isOrbitalLayout())
+        stepOrbitalUniverse(NOW);
+
     // Persistent canvas mode is sharp at rest. During the navigation
     // transition, blend the cached blurred wallpaper over that sharp source
     // using the same progress that drives zoom, grid, and distortion.
-    const auto BACKDROP = WALLPAPERMODE == 1 ? SBackdropTransform{} : canvasBackdropTransform(MONITOR, SCALE);
-    if (BACKDROP.active && updateBackdropSharpCache(MONITOR, NOW)) {
-        OverviewRender::flushPass(MONITOR);
-        g_pHyprRenderer->draw(g_pHyprRenderer->context(), CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
-        renderBackdropTiled(MONITOR, backdropSharpFB->getTexture(), 1.F, BACKDROP);
-    } else if (WALLPAPERMODE == 0 || WALLPAPERMODE == 2) {
-        renderGlobalWallpaper(MONITOR, NOW);
-        OverviewRender::flushPass(MONITOR);
-    } else {
-        g_pHyprRenderer->draw(g_pHyprRenderer->context(), CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
-        OverviewRender::flushPass(MONITOR);
+    const auto BACKDROP   = WALLPAPERMODE == 1 ? SBackdropTransform{} : canvasBackdropTransform(MONITOR, SCALE);
+    const bool HASBLURTEX = BLURALPHA > 0.001F && backdropBlurFB && backdropBlurFB->isAllocated() && backdropBlurFB->getTexture();
+    const bool OPAQUEBLUR = HASBLURTEX && BLURALPHA >= 0.999F;
+    if (!OPAQUEBLUR) {
+        if (BACKDROP.active && updateBackdropSharpCache(MONITOR, NOW)) {
+            OverviewRender::flushPass(MONITOR);
+            g_pHyprRenderer->draw(g_pHyprRenderer->context(), CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
+            renderBackdropTiled(MONITOR, backdropSharpFB->getTexture(), 1.F, BACKDROP);
+        } else if (WALLPAPERMODE == 0 || WALLPAPERMODE == 2) {
+            renderGlobalWallpaper(MONITOR, NOW);
+            OverviewRender::flushPass(MONITOR);
+        } else {
+            g_pHyprRenderer->draw(g_pHyprRenderer->context(), CClearPassElement::SClearData{CHyprColor{0.F, 0.F, 0.F, 1.F}}, {});
+            OverviewRender::flushPass(MONITOR);
+        }
     }
 
-    if (BLURALPHA > 0.001F && backdropBlurFB && backdropBlurFB->isAllocated() && backdropBlurFB->getTexture())
+    if (HASBLURTEX)
         renderBackdropBlurCache(MONITOR, BLURALPHA, BACKDROP);
 
     Event::bus()->m_events.render.stage.emit(Event::SRenderStageEvent{.stage = RENDER_POST_WALLPAPER, .monitor = MONITOR, .context = g_pHyprRenderer->context()});
 
     if (isOrbitalLayout()) {
-        stepOrbitalUniverse(NOW);
         renderCanvasBackgroundDim(MONITOR);
         OverviewRender::flushPass(MONITOR);
         renderOrbitalScene(MONITOR, NOW);
