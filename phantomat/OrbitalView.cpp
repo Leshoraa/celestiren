@@ -131,9 +131,13 @@ void CScrollOverview::freeOrbitalUniverse() {
     orbitalBodyWindows.clear();
     orbitalRingAlphas.clear();
     orbitalShockwaves.clear();
-    orbitalDragBody        = nullptr;
-    orbitalPanning         = false;
-    orbitalLastDetachedId  = 0;
+    orbitalDragBody             = nullptr;
+    orbitalPanning              = false;
+    orbitalLastDetachedId       = 0;
+    orbitalLastDisbandHubId     = 0;
+    orbitalLastDisbandedIds.clear();
+    orbitalUserPanned           = false;
+    orbitalPanIgnoreTinyUntilMs = 0.0;
     if (orbitalFrameTimer) {
         wl_event_source_remove(orbitalFrameTimer);
         orbitalFrameTimer = nullptr;
@@ -186,10 +190,68 @@ void CScrollOverview::flyOrbitalCameraTo(PHLMONITOR monitor, ProgressiveCore::Bo
     }
 
     const double duration = durMs >= 0.0 ? durMs : std::clamp(1100.0 / std::max(1.0F, ScrollOverview::Config::getAnimationSpeed()) * 3.0, 220.0, 750.0);
-    orbitalZoomSmoothing = false;
-    orbitalZoomHasAnchor = false;
-    orbitalZoomGoal      = to.zoom;
+    orbitalUserPanned           = false;
+    orbitalPanIgnoreTinyUntilMs = steadyNowMs() + 180.0;
+    orbitalZoomSmoothing        = false;
+    orbitalZoomHasAnchor        = false;
+    orbitalZoomGoal             = to.zoom;
     ProgressiveCore::cam_follow(&orbitalCam, target, steadyNowMs(), duration, &to);
+    damage();
+}
+
+void CScrollOverview::fitAllOrbitalBodies(PHLMONITOR monitor, double durMs) {
+    if (!orbitalUniInit || !monitor || orbitalUni.n == 0)
+        return;
+
+    double minX = std::numeric_limits<double>::max();
+    double maxX = std::numeric_limits<double>::lowest();
+    double minZ = std::numeric_limits<double>::max();
+    double maxZ = std::numeric_limits<double>::lowest();
+    double maxExt = 0.0;
+
+    for (int i = 0; i < orbitalUni.n; ++i) {
+        const auto* b = orbitalUni.bodies[i];
+        if (!b || b->parent)
+            continue;
+        const auto   est = ProgressiveCore::v3_add(b->pos, ProgressiveCore::v3_scale(b->vel, 0.38));
+        const double mx  = std::max(b->ext, b->w * 0.55);
+        const double mz  = std::max(b->ext, b->h * 0.55);
+        minX   = std::min(minX, est.x - mx);
+        maxX   = std::max(maxX, est.x + mx);
+        minZ   = std::min(minZ, est.z - mz);
+        maxZ   = std::max(maxZ, est.z + mz);
+        maxExt = std::max(maxExt, std::max(mx, mz));
+    }
+
+    if (minX > maxX || minZ > maxZ)
+        return;
+
+    const double spanW = std::max(400.0, maxX - minX + 120.0);
+    const double spanH = std::max(300.0, maxZ - minZ + 120.0);
+    double       fitZ  = std::min(monitor->m_size.x / spanW, monitor->m_size.y / spanH) * 0.88;
+    if (orbital3DMode)
+        fitZ *= 0.84;
+    fitZ = ProgressiveCore::clampd(fitZ, ScrollOverview::Config::getCanvasMinZoom(), std::min<double>(1.0, ScrollOverview::Config::getCanvasMaxZoom()));
+
+    auto to   = orbitalCam.tweening ? orbitalCam.to : orbitalCam.cur;
+    to.target = ProgressiveCore::v3(0.5 * (minX + maxX), 0.0, 0.5 * (minZ + maxZ));
+    to.dist   = std::max(ORBITAL_CAMERA_DIST, std::max(spanW, spanH) * 1.6);
+    to.zoom   = fitZ;
+    if (orbital3DMode) {
+        to.pitch = ScrollOverview::Config::getOrbitalPitch() * M_PI / 180.0;
+        to.yaw   = ScrollOverview::Config::getOrbitalYaw() * M_PI / 180.0;
+    } else {
+        to.pitch = M_PI / 2.0;
+        to.yaw   = 0.0;
+    }
+
+    const double duration       = durMs >= 0.0 ? durMs : std::clamp(1100.0 / std::max(1.0F, ScrollOverview::Config::getAnimationSpeed()) * 3.0, 220.0, 750.0);
+    orbitalUserPanned           = true;
+    orbitalPanIgnoreTinyUntilMs = steadyNowMs() + 180.0;
+    orbitalZoomSmoothing        = false;
+    orbitalZoomHasAnchor        = false;
+    orbitalZoomGoal             = fitZ;
+    ProgressiveCore::cam_goto(&orbitalCam, &to, steadyNowMs(), duration);
     damage();
 }
 
@@ -227,6 +289,14 @@ void CScrollOverview::syncOrbitalUniverse() {
             orbitalDragBody = nullptr;
         if (orbitalCam.follow == b)
             orbitalCam.follow = nullptr;
+        if (orbitalLastDetachedId == b->id)
+            orbitalLastDetachedId = 0;
+        if (orbitalLastDisbandHubId == b->id) {
+            orbitalLastDisbandHubId = 0;
+            orbitalLastDisbandedIds.clear();
+        } else {
+            std::erase(orbitalLastDisbandedIds, b->id);
+        }
         orbitalBodyWindows.erase(b->id);
         orbitalBodies.erase(ptr);
         ProgressiveCore::uni_remove(&orbitalUni, b);
@@ -313,7 +383,8 @@ void CScrollOverview::syncOrbitalUniverse() {
         orbitalCam.tweening    = false;
         orbitalZoomGoal        = fitZ;
         orbitalZoomSmoothing   = false;
-    } else if (centralPlanet && !orbitalCam.follow && !orbitalPanning && !orbitalCam.tweening) {
+        orbitalUserPanned      = false;
+    } else if (centralPlanet && !orbitalCam.follow && !orbitalPanning && !orbitalCam.tweening && !orbitalUserPanned && orbitalLastDisbandHubId == 0) {
         orbitalCam.follow = centralPlanet;
     }
 }
@@ -710,6 +781,7 @@ bool CScrollOverview::beginOrbitalDrag(PHLWINDOW window, const Vector2D& localPo
     if (!w || !orbitalBodies.contains(w.get())) {
         // Empty space drag -> pan camera
         orbitalPanning      = true;
+        orbitalUserPanned   = true;
         orbitalPanLastLocal = localPos;
         ProgressiveCore::cam_release(&orbitalCam);
         return true;
@@ -800,6 +872,31 @@ void CScrollOverview::endOrbitalDrag() {
         orbitalLastDetachedId = b->id;
     }
 
+    damage();
+}
+
+void CScrollOverview::panOrbitalBy(const Vector2D& deltaLocal, bool applyPanSensitivity, bool respectFlyGrace) {
+    const auto MONITOR = pMonitor.lock();
+    if (!orbitalUniInit || !MONITOR)
+        return;
+
+    if (respectFlyGrace && orbitalCam.tweening && steadyNowMs() < orbitalPanIgnoreTinyUntilMs && deltaLocal.size() < 3.0)
+        return;
+
+    const double sens   = applyPanSensitivity ? ScrollOverview::Config::getPanSensitivity() : 1.0;
+    const double factor = sens / (std::max(0.01, orbitalCam.cur.zoom) * std::max(0.01F, MONITOR->m_scale));
+    const double dx     = deltaLocal.x * factor;
+    const double dz     = deltaLocal.y * factor;
+    const double cy     = std::cos(orbitalCam.cur.yaw);
+    const double sy     = std::sin(orbitalCam.cur.yaw);
+    const auto   right  = ProgressiveCore::v3(cy, 0.0, -sy);
+    const auto   down   = ProgressiveCore::v3(sy, 0.0, cy);
+    const auto   shift  = ProgressiveCore::v3_add(ProgressiveCore::v3_scale(right, -dx), ProgressiveCore::v3_scale(down, -dz));
+
+    ProgressiveCore::cam_release(&orbitalCam);
+    orbitalUserPanned     = true;
+    orbitalCam.cur.target = ProgressiveCore::v3_add(orbitalCam.cur.target, shift);
+    orbitalCam.to.target  = orbitalCam.cur.target;
     damage();
 }
 
@@ -938,6 +1035,28 @@ bool CScrollOverview::moveOrbitalSelection(const std::string& direction) {
 
     closeOnWindow = bestWin;
     rememberSelection(bestWin);
+    if (orbitalBodies.contains(bestWin.get())) {
+        auto* bestBody = orbitalBodies[bestWin.get()];
+        CBox  bestBox{};
+        for (const auto& item : projected) {
+            if (item.window == bestWin) {
+                bestBox = item.box;
+                break;
+            }
+        }
+        const auto renderSize = MONITOR->m_size * MONITOR->m_scale;
+        const auto mid        = bestBox.middle();
+        const bool offScreen  = mid.x < renderSize.x * 0.1 || mid.x > renderSize.x * 0.9 ||
+                                mid.y < renderSize.y * 0.1 || mid.y > renderSize.y * 0.9;
+        if (orbitalUserPanned || offScreen) {
+            auto to               = orbitalCam.tweening ? orbitalCam.to : orbitalCam.cur;
+            to.target             = bestBody->pos;
+            const double duration = std::clamp(850.0 / std::max(1.0F, ScrollOverview::Config::getAnimationSpeed()) * 2.5, 180.0, 550.0);
+            orbitalUserPanned     = true;
+            orbitalPanIgnoreTinyUntilMs = steadyNowMs() + 140.0;
+            ProgressiveCore::cam_goto(&orbitalCam, &to, steadyNowMs(), duration);
+        }
+    }
     damage();
     return true;
 }
@@ -957,6 +1076,11 @@ bool CScrollOverview::orbitalAction(const std::string& action) {
         curBody = ProgressiveCore::uni_root_of(orbitalUni.bodies[0]);
 
     auto findAttachHub = [&](ProgressiveCore::Body* excluding) -> ProgressiveCore::Body* {
+        if (orbitalLastDisbandHubId != 0) {
+            if (auto* disbandHub = ProgressiveCore::uni_find(&orbitalUni, orbitalLastDisbandHubId);
+                disbandHub && disbandHub != excluding && !disbandHub->parent)
+                return disbandHub;
+        }
         if (orbitalCam.follow && orbitalCam.follow != excluding && ProgressiveCore::uni_contains(&orbitalUni, orbitalCam.follow) && !orbitalCam.follow->parent)
             return orbitalCam.follow;
         ProgressiveCore::Body* best = nullptr;
@@ -1035,7 +1159,7 @@ bool CScrollOverview::orbitalAction(const std::string& action) {
     if (action == "attach") {
         if (!curBody)
             return false;
-        if (!curBody->parent && ProgressiveCore::uni_child_count(&orbitalUni, curBody) == 0) {
+        if (!curBody->parent && ProgressiveCore::uni_child_count(&orbitalUni, curBody) == 0 && orbitalLastDisbandHubId == 0) {
             if (auto* hub = findAttachHub(curBody)) {
                 ProgressiveCore::uni_attach(&orbitalUni, curBody, hub);
                 ProgressiveCore::uni_layout(&orbitalUni);
@@ -1053,6 +1177,9 @@ bool CScrollOverview::orbitalAction(const std::string& action) {
             }
         }
         if (attached) {
+            orbitalLastDisbandHubId = 0;
+            orbitalLastDisbandedIds.clear();
+            orbitalLastDetachedId = 0;
             ProgressiveCore::uni_layout(&orbitalUni);
             flyOrbitalCameraTo(MONITOR, planet, true);
         }
@@ -1062,6 +1189,44 @@ bool CScrollOverview::orbitalAction(const std::string& action) {
         if (!curBody)
             return false;
         if (action == "detach") {
+            if (!orbitalLastDisbandedIds.empty()) {
+                auto* hub = orbitalLastDisbandHubId != 0 ? ProgressiveCore::uni_find(&orbitalUni, orbitalLastDisbandHubId) : nullptr;
+                if (!hub || hub->parent || ProgressiveCore::uni_child_count(&orbitalUni, hub) > 0) {
+                    orbitalLastDisbandHubId = 0;
+                    orbitalLastDisbandedIds.clear();
+                } else {
+                    bool allFree = true;
+                    for (int i = 0; i < orbitalUni.n; ++i) {
+                        if (orbitalUni.bodies[i] && orbitalUni.bodies[i]->parent) {
+                            allFree = false;
+                            break;
+                        }
+                    }
+                    if (!hovered || curBody == hub || allFree) {
+                        bool attached = false;
+                        hub->vel      = ProgressiveCore::v3(0, 0, 0);
+                        for (const int id : orbitalLastDisbandedIds) {
+                            auto* b = ProgressiveCore::uni_find(&orbitalUni, id);
+                            if (b && b != hub && !b->parent && !ProgressiveCore::uni_is_ancestor(b, hub)) {
+                                if (ProgressiveCore::uni_attach(&orbitalUni, b, hub))
+                                    attached = true;
+                            }
+                        }
+                        orbitalLastDisbandHubId = 0;
+                        orbitalLastDisbandedIds.clear();
+                        orbitalLastDetachedId = 0;
+                        if (attached) {
+                            ProgressiveCore::uni_layout(&orbitalUni);
+                            flyOrbitalCameraTo(MONITOR, hub, true);
+                            if (const auto w = orbitalBodyWindows[hub->id].lock()) {
+                                closeOnWindow = w;
+                                rememberSelection(w);
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
             if (!hovered && orbitalLastDetachedId != 0) {
                 if (auto* lastDetached = ProgressiveCore::uni_find(&orbitalUni, orbitalLastDetachedId);
                     lastDetached && !lastDetached->parent && ProgressiveCore::uni_child_count(&orbitalUni, lastDetached) == 0) {
@@ -1092,8 +1257,19 @@ bool CScrollOverview::orbitalAction(const std::string& action) {
             }
         }
         auto* root = ProgressiveCore::uni_root_of(curBody);
-        if (ProgressiveCore::uni_disband(&orbitalUni, root) > 0)
+        std::vector<int> groupIds;
+        for (int i = 0; i < orbitalUni.n; ++i) {
+            auto* b = orbitalUni.bodies[i];
+            if (b && b != root && ProgressiveCore::uni_is_ancestor(root, b))
+                groupIds.push_back(b->id);
+        }
+        if (ProgressiveCore::uni_disband(&orbitalUni, root) > 0) {
+            orbitalLastDisbandHubId = root->id;
+            orbitalLastDisbandedIds = std::move(groupIds);
+            orbitalLastDetachedId   = 0;
             orbitalShockwaves.push_back(SOrbitalShockwave{.pos = root->pos, .t0 = orbitalUni.time, .maxR = 320.F});
+            fitAllOrbitalBodies(MONITOR);
+        }
         damage();
         return true;
     }
@@ -1107,6 +1283,9 @@ bool CScrollOverview::orbitalAction(const std::string& action) {
             if (b != planet)
                 ProgressiveCore::uni_attach(&orbitalUni, b, planet);
         }
+        orbitalLastDisbandHubId = 0;
+        orbitalLastDisbandedIds.clear();
+        orbitalLastDetachedId = 0;
         ProgressiveCore::uni_layout(&orbitalUni);
         flyOrbitalCameraTo(MONITOR, planet, true);
         return true;

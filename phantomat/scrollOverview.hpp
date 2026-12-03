@@ -508,8 +508,13 @@ class CScrollOverview : public IOverview {
     double                                                                orbitalZoomGoal        = 1.0;
     bool                                                                  orbitalZoomHasAnchor   = false;
     Vector2D                                                              orbitalZoomAnchorLocal{};
-    int                                                                   orbitalLastDetachedId  = 0;
-    wl_event_source*                                                      orbitalFrameTimer      = nullptr;
+    int                                                                   orbitalLastDetachedId       = 0;
+    int                                                                   orbitalLastDisbandHubId     = 0;
+    std::vector<int>                                                      orbitalLastDisbandedIds;
+    bool                                                                  orbitalUserPanned           = false;
+    double                                                                orbitalPanIgnoreTinyUntilMs = 0.0;
+    double                                                                superAltButtonPanDist       = 0.0;
+    wl_event_source*                                                      orbitalFrameTimer           = nullptr;
 
     void                                  initOrbitalUniverse();
     void                                  freeOrbitalUniverse();
@@ -518,6 +523,7 @@ class CScrollOverview : public IOverview {
     void                                  stepOrbitalUniverse(const Time::steady_tp& now);
     double                                orbitalSystemFitZoom(PHLMONITOR monitor, const ProgressiveCore::Body* b) const;
     void                                  flyOrbitalCameraTo(PHLMONITOR monitor, ProgressiveCore::Body* b, bool refit, double durMs = -1.0);
+    void                                  fitAllOrbitalBodies(PHLMONITOR monitor, double durMs = -1.0);
     std::vector<SOrbitalProjectedBody>    projectOrbitalBodies(PHLMONITOR monitor) const;
     PHLWINDOW                             orbitalWindowAtPoint(const Vector2D& point, size_t* workspaceIdx = nullptr) const;
     void                                  renderOrbitalRings(PHLMONITOR monitor);
@@ -526,6 +532,7 @@ class CScrollOverview : public IOverview {
     bool                                  beginOrbitalDrag(PHLWINDOW window, const Vector2D& localPos);
     void                                  updateOrbitalDrag(const Vector2D& localPos);
     void                                  endOrbitalDrag();
+    void                                  panOrbitalBy(const Vector2D& deltaLocal, bool applyPanSensitivity = false, bool respectFlyGrace = false);
     void                                  zoomOrbitalBy(float factor, const Vector2D* anchorLocal = nullptr);
     void                                  fitOrbitalSystem();
     bool                                  moveOrbitalSelection(const std::string& direction);

@@ -1692,13 +1692,31 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
         if (submapMouseClickPending) {
             const bool DRAGTHRESHOLDREACHED = dragStartMouseLocal.distanceSq(lastMousePosLocal) > DRAGTHRESHOLDSQ;
 
-            if (submapMouseClickButton == MAIN_BUTTON && !dragActiveWindow && !scrollingPanPointerDown && DRAGTHRESHOLDREACHED) {
+            if (submapMouseClickButton == MAIN_BUTTON && !dragActiveWindow && !scrollingPanPointerDown && !orbitalDragBody && !orbitalPanning && DRAGTHRESHOLDREACHED) {
                 submapMouseClickPending = false;
                 submapMouseClickButton  = 0;
 
                 const auto MODS = g_pInputManager ? g_pInputManager->getModsFromAllKBs() : Input::ModifierMask{HL_MODIFIER_NONE};
                 const bool SUPER_HELD = (MODS & HL_MODIFIER_META) && !(MODS & HL_MODIFIER_ALT);
-                if (SUPER_HELD) {
+                if (isOrbitalLayout()) {
+                    if (SUPER_HELD) {
+                        const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
+                        if (WINDOW)
+                            beginWindowDrag(WINDOW);
+                        else
+                            beginOrbitalDrag(nullptr, dragStartMouseLocal);
+                    } else if (ScrollOverview::Config::getCanvasSpacePan() && spacePanHeld) {
+                        beginOrbitalDrag(nullptr, dragStartMouseLocal);
+                    } else if (!INVERT_DRAG_MODE) {
+                        const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
+                        if (WINDOW)
+                            beginWindowDrag(WINDOW);
+                        else
+                            beginOrbitalDrag(nullptr, dragStartMouseLocal);
+                    } else {
+                        beginOrbitalDrag(nullptr, dragStartMouseLocal);
+                    }
+                } else if (SUPER_HELD) {
                     const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
                     if (WINDOW)
                         beginWindowDrag(WINDOW);
@@ -1726,15 +1744,27 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
 
         if (dragPendingPrimary) {
             if (!dragActiveWindow && !scrollingPanPointerDown && !orbitalDragBody && !orbitalPanning && dragStartMouseLocal.distanceSq(lastMousePosLocal) > DRAGTHRESHOLDSQ) {
+                const auto MODS = g_pInputManager ? g_pInputManager->getModsFromAllKBs() : Input::ModifierMask{HL_MODIFIER_NONE};
+                const bool SUPER_HELD = (MODS & HL_MODIFIER_META) && !(MODS & HL_MODIFIER_ALT);
                 if (isOrbitalLayout()) {
-                    const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
-                    if (WINDOW)
-                        beginWindowDrag(WINDOW);
-                    else
+                    if (SUPER_HELD) {
+                        const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
+                        if (WINDOW)
+                            beginWindowDrag(WINDOW);
+                        else
+                            beginOrbitalDrag(nullptr, dragStartMouseLocal);
+                    } else if (ScrollOverview::Config::getCanvasSpacePan() && spacePanHeld) {
                         beginOrbitalDrag(nullptr, dragStartMouseLocal);
+                    } else if (!INVERT_DRAG_MODE) {
+                        const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
+                        if (WINDOW)
+                            beginWindowDrag(WINDOW);
+                        else
+                            beginOrbitalDrag(nullptr, dragStartMouseLocal);
+                    } else {
+                        beginOrbitalDrag(nullptr, dragStartMouseLocal);
+                    }
                 } else {
-                    const auto MODS = g_pInputManager ? g_pInputManager->getModsFromAllKBs() : Input::ModifierMask{HL_MODIFIER_NONE};
-                    const bool SUPER_HELD = (MODS & HL_MODIFIER_META) && !(MODS & HL_MODIFIER_ALT);
                     if (SUPER_HELD) {
                         const auto WINDOW = windowAtOverviewPoint(dragStartMouseLocal);
                         if (WINDOW)
@@ -2071,12 +2101,15 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
         };
         const auto     finishWindowDragOrClick = [&](uint32_t button, bool allowClick) {
             const float CLICK_MAX_DRAG_DISTANCE = 10.F * (pMonitor ? pMonitor->m_scale : 1.F);
+            const bool  SUPER_ALT_PANNED        = superAltButtonPanDist > 6.0;
+            superAltButtonPanDist               = 0.0;
+            const bool  EFFECTIVE_ALLOW_CLICK   = allowClick && !SUPER_ALT_PANNED;
 
             if (isOrbitalLayout() && (orbitalDragBody || orbitalPanning)) {
                 const bool isClick = dragStartMouseLocal.distanceSq(lastMousePosLocal) < CLICK_MAX_DRAG_DISTANCE * CLICK_MAX_DRAG_DISTANCE;
                 endOrbitalDrag();
                 clearDragPending();
-                if (isClick && allowClick)
+                if (isClick && EFFECTIVE_ALLOW_CLICK)
                     performClickAction(button);
                 else
                     clearSubmapMouseClickPending();
@@ -2087,7 +2120,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
                 if (dragStartMouseLocal.distanceSq(lastMousePosLocal) < CLICK_MAX_DRAG_DISTANCE * CLICK_MAX_DRAG_DISTANCE) {
                     clearDragPending();
 
-                    if (allowClick)
+                    if (EFFECTIVE_ALLOW_CLICK)
                         performClickAction(button);
                     else
                         clearSubmapMouseClickPending();
@@ -2102,7 +2135,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
 
             clearDragPending();
 
-            if (allowClick)
+            if (EFFECTIVE_ALLOW_CLICK)
                 performClickAction(button);
             else
                 clearSubmapMouseClickPending();
@@ -2120,6 +2153,7 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
             lastMousePosLocal = getOverviewMousePosLocal(pMonitor.lock());
 
             if (event.state == WL_POINTER_BUTTON_STATE_PRESSED) {
+                superAltButtonPanDist = 0.0;
                 const auto MODS = g_pInputManager ? g_pInputManager->getModsFromAllKBs() : Input::ModifierMask{HL_MODIFIER_NONE};
                 const bool SUPER_HELD = (MODS & HL_MODIFIER_META) && !(MODS & HL_MODIFIER_ALT);
                 if (SUPER_HELD) {
@@ -2289,12 +2323,20 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
 
         if (isOrbitalLayout()) {
             info.cancelled = true;
+            const float scrollFactor = ScrollOverview::Config::getTouchpadScrollFactor();
+            const float effFactor    = scrollFactor > 0 ? scrollFactor : 1.F;
             if (e.axis == WL_POINTER_AXIS_VERTICAL_SCROLL && e.delta != 0.0) {
-                const float scrollFactor = ScrollOverview::Config::getTouchpadScrollFactor();
-                const float sensitivity  = (e.source == WL_POINTER_AXIS_SOURCE_WHEEL ? 0.008F : 0.0035F) * (scrollFactor > 0 ? scrollFactor : 1.F);
-                const float factor       = std::exp(-sc<float>(e.delta) * sensitivity);
-                const auto  mousePos     = getOverviewMousePosLocal(pMonitor.lock());
+                if (SUPER_ALT && orbitalCam.follow) {
+                    ProgressiveCore::cam_release(&orbitalCam);
+                    orbitalUserPanned = true;
+                }
+                const float sensitivity = (e.source == WL_POINTER_AXIS_SOURCE_WHEEL ? 0.008F : 0.0035F) * effFactor;
+                const float factor      = std::exp(-sc<float>(e.delta) * sensitivity);
+                const auto  mousePos    = getOverviewMousePosLocal(pMonitor.lock());
                 zoomOrbitalBy(factor, &mousePos);
+            } else if (e.axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL && e.delta != 0.0) {
+                if (const auto MONITOR = pMonitor.lock())
+                    panOrbitalBy({-sc<double>(e.delta) * effFactor * MONITOR->m_scale, 0.0}, false, false);
             }
             return;
         }
@@ -2554,11 +2596,13 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
             return;
         }
 
-        if (isCanvasDesktop() && ScrollOverview::Config::getCanvasSpacePan() && KEYSYM == XKB_KEY_space) {
+        if ((isCanvasDesktop() || isOrbitalLayout()) && ScrollOverview::Config::getCanvasSpacePan() && KEYSYM == XKB_KEY_space) {
             spacePanHeld = event.state == WL_KEYBOARD_KEY_STATE_PRESSED;
             info.cancelled = true;
             if (!spacePanHeld && scrollingPanPointerDown)
                 endScrollingPan();
+            if (!spacePanHeld && orbitalPanning)
+                endOrbitalDrag();
             return;
         }
 
@@ -2700,6 +2744,17 @@ CScrollOverview::CScrollOverview(PHLWORKSPACE startedOn_, bool swipe_, PHLMONITO
                 const auto MONITOR = pMonitor.lock();
                 if (!MONITOR)
                     return;
+
+                const bool buttonDown = dragPendingPrimary || submapMouseClickPending;
+                if (buttonDown)
+                    superAltButtonPanDist += e.delta.size();
+
+                if (isOrbitalLayout()) {
+                    if (scrollOverviews().size() > 1 && scrollOverviewAt(g_pInputManager->getMouseCoordsInternal()).get() != this)
+                        return;
+                    panOrbitalBy(e.delta, true, !buttonDown);
+                    return;
+                }
 
                 const auto SAFEFACTOR = std::max(scale->value(), 0.01F) * std::max(MONITOR->m_scale, 0.01F);
                 const float INFINITY_SENSITIVITY = 1.0F * ScrollOverview::Config::getPanSensitivity();
@@ -10979,6 +11034,7 @@ void CScrollOverview::panCamera(const Vector2D& direction) {
             return;
         const double step = 240.0 / std::max(0.05, orbitalCam.cur.zoom);
         ProgressiveCore::cam_release(&orbitalCam);
+        orbitalUserPanned = true;
         orbitalCam.cur.target.x += direction.x * step;
         orbitalCam.cur.target.z += direction.y * step;
         orbitalCam.to.target = orbitalCam.cur.target;
