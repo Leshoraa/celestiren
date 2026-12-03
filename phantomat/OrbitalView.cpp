@@ -302,12 +302,17 @@ void CScrollOverview::syncOrbitalUniverse() {
         }
         ProgressiveCore::uni_step(&orbitalUni, 0.0);
         orbitalNeedsInitialFit = false;
+        const double fitZ      = orbitalSystemFitZoom(MONITOR, centralPlanet);
         orbitalCam.cur.target  = centralPlanet->pos;
-        orbitalCam.cur.zoom    = 1.0;
-        orbitalCam.cur.pitch   = M_PI / 2.0;
-        orbitalCam.cur.yaw     = 0.0;
+        orbitalCam.cur.zoom    = fitZ;
+        orbitalCam.cur.dist    = std::max(ORBITAL_CAMERA_DIST, centralPlanet->ext * 2.8);
+        orbitalCam.cur.pitch   = orbital3DMode ? ScrollOverview::Config::getOrbitalPitch() * M_PI / 180.0 : M_PI / 2.0;
+        orbitalCam.cur.yaw     = orbital3DMode ? ScrollOverview::Config::getOrbitalYaw() * M_PI / 180.0 : 0.0;
         orbitalCam.to          = orbitalCam.cur;
-        flyOrbitalCameraTo(MONITOR, centralPlanet, true);
+        orbitalCam.follow      = centralPlanet;
+        orbitalCam.tweening    = false;
+        orbitalZoomGoal        = fitZ;
+        orbitalZoomSmoothing   = false;
     } else if (centralPlanet && !orbitalCam.follow && !orbitalPanning && !orbitalCam.tweening) {
         orbitalCam.follow = centralPlanet;
     }
@@ -423,7 +428,9 @@ std::vector<CScrollOverview::SOrbitalProjectedBody> CScrollOverview::projectOrbi
     const double cy       = monitor->m_size.y * 0.5;
     const float  monScale = std::max(0.01F, monitor->m_scale);
     const float  p        = overviewProgress();
-    const auto   landingW = closing ? resolveOverviewWindow(closeOnWindow.lock()) : PHLWINDOW{};
+    const auto   landingW = (p < 0.999F)
+        ? resolveOverviewWindow(closeOnWindow.lock() ? closeOnWindow.lock() : Desktop::focusState()->window())
+        : PHLWINDOW{};
 
     result.reserve(static_cast<size_t>(orbitalUni.n));
     for (int i = 0; i < orbitalUni.n; ++i) {

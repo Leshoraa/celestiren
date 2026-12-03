@@ -46,6 +46,8 @@ if not loaded then
     return
 end
 
+hl.curve("orbitalEase", { type = "bezier", points = { { 0.22, 1.0 }, { 0.36, 1.0 } } })
+
 hl.config({
     plugin = {
         spatialoverview = {
@@ -54,8 +56,8 @@ hl.config({
 
             animation = {
                 enabled = true,
-                speed = 6.0,
-                bezier = "wind",
+                speed = 4.5,
+                bezier = "orbitalEase",
             },
 
             orbital = {
