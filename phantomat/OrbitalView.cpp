@@ -420,6 +420,26 @@ void CScrollOverview::stepOrbitalUniverse(const Time::steady_tp& now) {
     }
 
     syncOrbitalParams();
+    if (orbitalDragBody && orbitalDragBody->dragging && !orbitalDragBody->parent) {
+        const int nk = ProgressiveCore::uni_child_count(&orbitalUni, orbitalDragBody);
+        if (nk > 0 || orbitalDragBody->probe_skip == 0) {
+            ProgressiveCore::Body* pulled[64];
+            const int              np = ProgressiveCore::uni_pull_probe(&orbitalUni, orbitalDragBody, pulled, 64);
+            for (int i = 0; i < np; ++i) {
+                auto* x = pulled[i];
+                if (!x || x->parent || x->dragging || x->capture_id)
+                    continue;
+                if (ProgressiveCore::uni_is_ancestor(x, orbitalDragBody) || orbitalDragBody->depth + 1 >= 23)
+                    continue;
+                if (ProgressiveCore::uni_child_count(&orbitalUni, x) > 0)
+                    continue;
+                x->capture_id   = orbitalDragBody->id;
+                x->capture_at   = orbitalUni.time + 0.65;
+                x->immune_until = orbitalUni.time + 1.0;
+                x->has_settle   = false;
+            }
+        }
+    }
     ProgressiveCore::uni_step(&orbitalUni, dt);
     const double zoomBeforeCamUpdate = orbitalCam.cur.zoom;
     ProgressiveCore::cam_update(&orbitalCam, steadyNowMs());
@@ -829,6 +849,10 @@ bool CScrollOverview::beginOrbitalDrag(PHLWINDOW window, const Vector2D& localPo
     }
 
     auto* body = orbitalBodies[w.get()];
+    if (orbitalCam.follow == body) {
+        ProgressiveCore::cam_release(&orbitalCam);
+        orbitalUserPanned = true;
+    }
     if (body->parent) {
         body->probe_skip = body->parent->id;
         ProgressiveCore::uni_detach(&orbitalUni, body);

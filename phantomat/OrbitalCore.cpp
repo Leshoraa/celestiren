@@ -201,7 +201,7 @@ void collide_roots(Universe* u, double h) {
         for (int j = i + 1; j < nroots; j++) {
             Body* a = roots[i];
             Body* b = roots[j];
-            if (a->probing || b->probing)
+            if (a->probing || b->probing || a->capture_id == b->id || b->capture_id == a->id)
                 continue;
             const V3     d     = v3_sub(b->pos, a->pos);
             const double dist  = v3_len(d);
@@ -281,12 +281,17 @@ void substep(Universe* u, double h) {
         Body*        kids[256];
         const int    nk   = uni_children(u, t, kids, 256);
         double       best = 1e30, ring = 0.0;
-        for (int k = 0; k < nk; k++) {
-            const double off = std::fabs(dist - kids[k]->ring_r);
-            if (kids[k] != b && off < best) {
-                best = off;
-                ring = kids[k]->ring_r;
+        if (nk > 0) {
+            for (int k = 0; k < nk; k++) {
+                const double off = std::fabs(dist - kids[k]->ring_r);
+                if (kids[k] != b && off < best) {
+                    best = off;
+                    ring = kids[k]->ring_r;
+                }
             }
+        } else {
+            ring = std::fmax(t->r * 0.6, 1.0) + u->p.orbit_gap * 0.5;
+            best = std::fabs(dist - ring);
         }
         if (best <= b->r || u->time >= b->capture_at) {
             b->capture_id = 0;
@@ -294,15 +299,17 @@ void substep(Universe* u, double h) {
             continue;
         }
         if (best < 1e30) {
-            const V3     vrel = v3_sub(b->vel, t->vel);
-            const V3     rad  = v3_norm_or(rel, v3(1, 0, 0));
-            const double vr0  = v3_dot(vrel, rad);
-            V3           vt   = v3_sub(vrel, v3_scale(rad, vr0));
-            const double want = clampd((ring - dist) * 6.0, -600.0, 600.0);
-            const double f    = std::fmin(1.0, 10.0 * h);
-            const double vr   = vr0 + (want - vr0) * f;
-            vt                = v3_scale(vt, std::exp(-1.2 * h));
-            b->vel            = v3_add(t->vel, v3_add(v3_scale(rad, vr), vt));
+            const V3     vrel     = v3_sub(b->vel, t->vel);
+            const V3     rad      = v3_norm_or(rel, v3(1, 0, 0));
+            const double vr0      = v3_dot(vrel, rad);
+            V3           vt       = v3_sub(vrel, v3_scale(rad, vr0));
+            const double pullGain = t->dragging ? 8.0 : 6.0;
+            const double pullMax  = t->dragging ? 900.0 : 600.0;
+            const double want     = clampd((ring - dist) * pullGain, -pullMax, pullMax);
+            const double f        = std::fmin(1.0, 10.0 * h);
+            const double vr       = vr0 + (want - vr0) * f;
+            vt                    = v3_scale(vt, std::exp(-1.2 * h));
+            b->vel                = v3_add(t->vel, v3_add(v3_scale(rad, vr), vt));
         }
     }
 
