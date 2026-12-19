@@ -188,14 +188,21 @@ double rect_contact(const Body* a, const Body* b, V3 n) {
 }
 
 void collide_roots(Universe* u, double h) {
-    int    nroots = 0;
-    Body** roots  = static_cast<Body**>(std::malloc(sizeof(Body*) * static_cast<size_t>(u->n + 1)));
+    Body*  stackRoots[256];
+    Body** roots     = (u->n <= 256) ? stackRoots : static_cast<Body**>(std::malloc(sizeof(Body*) * static_cast<size_t>(u->n + 1)));
+    bool   heapRoots = (u->n > 256);
     if (!roots)
         return;
 
+    int nroots = 0;
     for (int i = 0; i < u->n; i++)
         if (!u->bodies[i]->parent)
             roots[nroots++] = u->bodies[i];
+    if (nroots <= 1) {
+        if (heapRoots)
+            std::free(roots);
+        return;
+    }
 
     for (int i = 0; i < nroots; i++) {
         for (int j = i + 1; j < nroots; j++) {
@@ -258,7 +265,8 @@ void collide_roots(Universe* u, double h) {
             }
         }
     }
-    std::free(roots);
+    if (heapRoots)
+        std::free(roots);
 }
 
 void substep(Universe* u, double h) {

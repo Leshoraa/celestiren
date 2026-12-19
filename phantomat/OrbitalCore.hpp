@@ -273,13 +273,11 @@ inline void cam_basis(const Camera* c, V3* eye, V3* r, V3* u, V3* f) {
     *u   = v3_cross(right, fwd);
 }
 
-inline bool cam_project(const Camera* c, V3 p, double cx, double cy, double* sx, double* sy, double* scale, double* depth) {
-    V3 eye, r, u, f;
-    cam_basis(c, &eye, &r, &u, &f);
-    const V3     v     = v3_sub(p, eye);
-    const double xc    = v3_dot(v, r);
-    const double yc    = v3_dot(v, u);
-    const double zc    = v3_dot(v, f);
+inline bool cam_project_basis(const Camera* c, V3 eye, V3 r, V3 u, V3 f, V3 p, double cx, double cy, double* sx, double* sy, double* scale, double* depth) {
+    const V3     v  = v3_sub(p, eye);
+    const double xc = v3_dot(v, r);
+    const double yc = v3_dot(v, u);
+    const double zc = v3_dot(v, f);
     if (depth)
         *depth = zc;
     if (zc < c->cur.dist * 0.03 + 1.0)
@@ -293,6 +291,12 @@ inline bool cam_project(const Camera* c, V3 p, double cx, double cy, double* sx,
     if (sy)
         *sy = cy - yc * s;
     return true;
+}
+
+inline bool cam_project(const Camera* c, V3 p, double cx, double cy, double* sx, double* sy, double* scale, double* depth) {
+    V3 eye, r, u, f;
+    cam_basis(c, &eye, &r, &u, &f);
+    return cam_project_basis(c, eye, r, u, f, p, cx, cy, sx, sy, scale, depth);
 }
 
 inline bool cam_unproject(const Camera* c, double sx, double sy, double cx, double cy, double plane_y, V3* out) {

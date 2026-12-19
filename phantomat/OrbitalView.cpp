@@ -564,6 +564,9 @@ std::vector<CScrollOverview::SOrbitalProjectedBody> CScrollOverview::projectOrbi
         ? resolveOverviewWindow(closeOnWindow.lock() ? closeOnWindow.lock() : Desktop::focusState()->window())
         : PHLWINDOW{};
 
+    ProgressiveCore::V3 camEye{}, camR{}, camU{}, camF{};
+    ProgressiveCore::cam_basis(&orbitalCam, &camEye, &camR, &camU, &camF);
+
     result.reserve(static_cast<size_t>(orbitalUni.n));
     for (int i = 0; i < orbitalUni.n; ++i) {
         auto*      b  = orbitalUni.bodies[i];
@@ -575,7 +578,7 @@ std::vector<CScrollOverview::SOrbitalProjectedBody> CScrollOverview::projectOrbi
             continue;
 
         double sx = 0.0, sy = 0.0, sc = 1.0, depth = 0.0;
-        if (!ProgressiveCore::cam_project(&orbitalCam, b->pos, cx, cy, &sx, &sy, &sc, &depth))
+        if (!ProgressiveCore::cam_project_basis(&orbitalCam, camEye, camR, camU, camF, b->pos, cx, cy, &sx, &sy, &sc, &depth))
             continue;
 
         double bw          = b->w * sc;
@@ -684,6 +687,10 @@ void CScrollOverview::renderOrbitalRings(PHLMONITOR monitor) {
     const bool   topDown    = std::abs(orbitalCam.cur.pitch - M_PI * 0.5) < 0.005 && std::abs(orbitalUni.p.inclination) < 0.05;
     const double incRad     = orbitalUni.p.inclination * M_PI / 180.0;
     const auto   devSize    = monitor->m_size * monScale;
+    ProgressiveCore::V3 camEye{}, camR{}, camU{}, camF{};
+    ProgressiveCore::cam_basis(&orbitalCam, &camEye, &camR, &camU, &camF);
+    const double sinInc     = std::sin(incRad);
+    const double cosInc     = std::cos(incRad);
 
     auto drawOneRing = [&](ProgressiveCore::Body* parent, double radius, float fadeA) {
         if (radius < 4.0)
@@ -695,7 +702,7 @@ void CScrollOverview::renderOrbitalRings(PHLMONITOR monitor) {
 
         if (topDown) {
             double sx = 0.0, sy = 0.0, projScale = 1.0, depth = 0.0;
-            if (!ProgressiveCore::cam_project(&orbitalCam, parent->pos, cx, cy, &sx, &sy, &projScale, &depth))
+            if (!ProgressiveCore::cam_project_basis(&orbitalCam, camEye, camR, camU, camF, parent->pos, cx, cy, &sx, &sy, &projScale, &depth))
                 return;
             const double R = radius * projScale * monScale;
             if (R < 3.0 || R > 12000.0)
@@ -731,8 +738,8 @@ void CScrollOverview::renderOrbitalRings(PHLMONITOR monitor) {
 
         // 3D tilted perspective ring via Cairo anti-aliased ellipse texture
         double sx = 0.0, sy = 0.0, projScale = 1.0, cdepth = 0.0;
-        const bool haveC = ProgressiveCore::cam_project(&orbitalCam, parent->pos, cx, cy, &sx, &sy, &projScale, &cdepth);
-        const int  segs  = haveC ? std::clamp(static_cast<int>(std::ceil(2.0 * M_PI * radius * projScale / 22.0)), 40, 96) : 72;
+        const bool haveC = ProgressiveCore::cam_project_basis(&orbitalCam, camEye, camR, camU, camF, parent->pos, cx, cy, &sx, &sy, &projScale, &cdepth);
+        const int  segs  = haveC ? std::clamp(static_cast<int>(std::ceil(2.0 * M_PI * radius * projScale / 26.0)), 32, 72) : 56;
 
         std::vector<Vector2D> pts;
         std::vector<float>    depths;
@@ -741,10 +748,11 @@ void CScrollOverview::renderOrbitalRings(PHLMONITOR monitor) {
         double minD = 1e30, maxD = -1e30;
         for (int s = 0; s < segs; ++s) {
             const double ang = 2.0 * M_PI * s / segs;
-            const auto   wp  = ProgressiveCore::v3_add(parent->pos, ProgressiveCore::v3(radius * std::cos(ang), radius * std::sin(ang) * std::sin(incRad),
-                                                                                      radius * std::sin(ang) * std::cos(incRad)));
+            const double sa  = std::sin(ang);
+            const auto   wp  = ProgressiveCore::v3_add(parent->pos, ProgressiveCore::v3(radius * std::cos(ang), radius * sa * sinInc,
+                                                                                      radius * sa * cosInc));
             double       px = 0.0, py = 0.0, psc = 1.0, pd = 0.0;
-            if (!ProgressiveCore::cam_project(&orbitalCam, wp, cx, cy, &px, &py, &psc, &pd))
+            if (!ProgressiveCore::cam_project_basis(&orbitalCam, camEye, camR, camU, camF, wp, cx, cy, &px, &py, &psc, &pd))
                 continue;
             pts.emplace_back(px * monScale, py * monScale);
             depths.push_back(static_cast<float>(pd));
@@ -860,6 +868,7 @@ bool CScrollOverview::beginOrbitalDrag(PHLWINDOW window, const Vector2D& localPo
         body->probe_skip = 0;
     }
     body->dragging       = true;
+    body->probing        = true;
     body->has_settle     = false;
     body->vel            = ProgressiveCore::v3(0, 0, 0);
     body->drag_pos       = body->pos;
@@ -920,6 +929,28 @@ void CScrollOverview::updateOrbitalDrag(const Vector2D& localPos) {
         orbitalDragLastTime       = now;
         orbitalDragBody->drag_pos = worldPt;
         orbitalDragBody->pos      = worldPt;
+
+        // Live gravitational capture while dragging: any free window touched/entered
+        // immediately gets pulled into orbit around the dragged center window.
+        ProgressiveCore::Body* pulled[64];
+        const int              npulled = ProgressiveCore::uni_pull_probe(&orbitalUni, orbitalDragBody, pulled, 64);
+        if (npulled > 0) {
+            bool attached = false;
+            for (int i = 0; i < npulled; ++i) {
+                auto* h = pulled[i];
+                if (!h || h == orbitalDragBody || h->parent || ProgressiveCore::uni_is_ancestor(h, orbitalDragBody))
+                    continue;
+                if (ProgressiveCore::uni_attach(&orbitalUni, h, orbitalDragBody))
+                    attached = true;
+            }
+            if (attached) {
+                orbitalLastDisbandHubId = 0;
+                orbitalLastDisbandedIds.clear();
+                orbitalLastDetachedId   = 0;
+                ProgressiveCore::uni_layout(&orbitalUni);
+                orbitalShockwaves.push_back(SOrbitalShockwave{.pos = orbitalDragBody->pos, .t0 = orbitalUni.time, .maxR = 260.F});
+            }
+        }
     }
     damage();
 }
@@ -936,7 +967,35 @@ void CScrollOverview::endOrbitalDrag() {
     auto* b              = orbitalDragBody;
     orbitalDragBody      = nullptr;
     b->dragging          = false;
+    b->probing           = false;
     b->vel               = ProgressiveCore::v3_scale(orbitalDragVelWorld, orbitalUni.p.fling_gain);
+
+    // Dragging a window onto other free window(s) forms a new orbit
+    // with the dragged window as the center (Planet) and hit windows orbiting it.
+    ProgressiveCore::Body* pulled[64];
+    const int              npulled = ProgressiveCore::uni_pull_probe(&orbitalUni, b, pulled, 64);
+    if (npulled > 0) {
+        bool attached = false;
+        for (int i = 0; i < npulled; ++i) {
+            auto* h = pulled[i];
+            if (!h || h == b || h->parent || ProgressiveCore::uni_is_ancestor(h, b))
+                continue;
+            if (ProgressiveCore::uni_attach(&orbitalUni, h, b))
+                attached = true;
+        }
+        if (attached) {
+            b->vel                  = ProgressiveCore::v3(0, 0, 0);
+            b->has_settle           = false;
+            b->probe_skip           = 0;
+            orbitalLastDisbandHubId = 0;
+            orbitalLastDisbandedIds.clear();
+            orbitalLastDetachedId   = 0;
+            ProgressiveCore::uni_layout(&orbitalUni);
+            orbitalShockwaves.push_back(SOrbitalShockwave{.pos = b->pos, .t0 = orbitalUni.time, .maxR = 260.F});
+            damage();
+            return;
+        }
+    }
 
     if (auto* target = ProgressiveCore::uni_attach_probe(&orbitalUni, b)) {
         ProgressiveCore::uni_attach_group(&orbitalUni, b, target, ProgressiveCore::v3_len(b->vel));

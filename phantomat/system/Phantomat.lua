@@ -69,7 +69,7 @@ hl.config({
                 orbit_thickness = 1.5,
                 orbit_opacity = 0.45,
                 orbit_color = "auto",
-                orbit_glow = true,
+                orbit_glow = false,
                 orbit_glow_width = 6.0,
                 orbit_glow_opacity = 0.14,
                 pitch = 42.0,
@@ -78,7 +78,7 @@ hl.config({
                 focus_fit_ratio = 0.85,
                 group_by_workspace = false,
                 wallpaper_zoom = 1.14,
-                wallpaper_parallax = 1.0,
+                wallpaper_parallax = 0.0,
             },
 
             input = {

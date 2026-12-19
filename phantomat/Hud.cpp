@@ -1108,11 +1108,11 @@ namespace SpatialOverview::Hud {
         };
         mixU64(pts.size());
         for (size_t i = 0; i < pts.size(); ++i) {
-            mixU64(static_cast<uint64_t>(std::llround(pts[i].x * 4.0)));
-            mixU64(static_cast<uint64_t>(std::llround(pts[i].y * 4.0)));
+            mixU64(static_cast<uint64_t>(std::llround(pts[i].x * 0.5)));
+            mixU64(static_cast<uint64_t>(std::llround(pts[i].y * 0.5)));
         }
-        mixU64(static_cast<uint64_t>(std::llround(minDepth * 0.5)));
-        mixU64(static_cast<uint64_t>(std::llround(maxDepth * 0.5)));
+        mixU64(static_cast<uint64_t>(std::llround(minDepth * 0.125)));
+        mixU64(static_cast<uint64_t>(std::llround(maxDepth * 0.125)));
         mixU64(static_cast<uint64_t>(std::lround(color.r * 255.F)));
         mixU64(static_cast<uint64_t>(std::lround(color.g * 255.F)));
         mixU64(static_cast<uint64_t>(std::lround(color.b * 255.F)));
@@ -1188,8 +1188,8 @@ namespace SpatialOverview::Hud {
         SOrbitalRingTex out{.texture = upload(surface), .box = CBox{ox, oy, sc<double>(w), sc<double>(h)}};
         cairo_surface_destroy(surface);
         if (out.texture) {
-            if (g_orbitalRings.size() >= 16)
-                g_orbitalRings.clear();
+            if (g_orbitalRings.size() >= 48)
+                g_orbitalRings.erase(g_orbitalRings.begin());
             g_orbitalRings.emplace(key, out);
         }
         return out;
